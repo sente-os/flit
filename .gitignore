@@ -1,0 +1,5 @@
+_build/
+_opam/
+out/
+*.install
+.DS_Store
