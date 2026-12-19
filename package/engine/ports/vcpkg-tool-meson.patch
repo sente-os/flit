@@ -1,0 +1,22 @@
+--- a/vcpkg_configure_meson.cmake
++++ b/vcpkg_configure_meson.cmake
+@@ -320,5 +320,6 @@
+ 
+     if(NOT build_cpu_fam MATCHES "${host_cpu_fam}"
++       OR VCPKG_TARGET_IS_HAIKU
+        OR VCPKG_TARGET_IS_ANDROID
+        OR VCPKG_TARGET_IS_OHOS
+        OR (VCPKG_TARGET_IS_APPLE AND NOT VCPKG_TARGET_IS_OSX)
+@@ -406,5 +407,11 @@
+         # VCPKG_CROSSCOMPILING is not used since it regresses a lot of ports in x64-windows-x triplets
+         # For consistency this should proably be changed in the future?
+-        vcpkg_list(APPEND arg_OPTIONS --native "${SCRIPTS}/buildsystems/meson/none.txt")
++        if(VCPKG_TARGET_IS_HAIKU)
++            # Some ports build a tool of their own to run as they are built.
++            file(WRITE "${CURRENT_BUILDTREES_DIR}/meson-native.txt" "[binaries]\nc = '/usr/bin/cc'\ncpp = '/usr/bin/c++'\n")
++            vcpkg_list(APPEND arg_OPTIONS --native "${CURRENT_BUILDTREES_DIR}/meson-native.txt")
++        else()
++            vcpkg_list(APPEND arg_OPTIONS --native "${SCRIPTS}/buildsystems/meson/none.txt")
++        endif()
+         vcpkg_list(APPEND arg_OPTIONS --cross "${meson_input_file_${buildtype}}")
+     else()

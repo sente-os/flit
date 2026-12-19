@@ -1,0 +1,1560 @@
+diff --git a/AK/Rust/src/lib.rs b/AK/Rust/src/lib.rs
+index 9e9975a5..74f1c8d1 100644
+--- a/AK/Rust/src/lib.rs
++++ b/AK/Rust/src/lib.rs
+@@ -20,7 +20,7 @@ mod row_block;
+ mod scope_guard;
+ #[cfg(any(
+     all(
+-        any(target_os = "linux", target_os = "macos"),
++        any(target_os = "linux", target_os = "macos", target_os = "haiku"),
+         any(target_arch = "x86_64", target_arch = "aarch64"),
+         target_pointer_width = "64",
+         not(miri)
+diff --git a/AK/ThreadID.cpp b/AK/ThreadID.cpp
+index 505594cd..1ecfb01f 100644
+--- a/AK/ThreadID.cpp
++++ b/AK/ThreadID.cpp
+@@ -15,6 +15,9 @@
+ #if defined(AK_OS_FREEBSD)
+ #    include <pthread_np.h>
+ #endif
++#if defined(AK_OS_HAIKU)
++#    include <OS.h>
++#endif
+ 
+ namespace AK {
+ 
+@@ -30,6 +33,8 @@ static u64 query_current_thread_id()
+     return thread_id;
+ #elif defined(AK_OS_FREEBSD)
+     return static_cast<u64>(pthread_getthreadid_np());
++#elif defined(AK_OS_HAIKU)
++    return static_cast<u64>(find_thread(nullptr));
+ #else
+     return 0;
+ #endif
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ff886075..2013b47e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -121,7 +121,7 @@ if (ENABLE_FUZZERS)
+ endif()
+ 
+ # No utilities or tests in these configs
+-if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
++if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS OR HAIKU))
+     add_subdirectory(Utilities)
+ 
+     include(CTest)
+@@ -130,12 +130,21 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
+     endif()
+ endif()
+ 
++# The tests of WebAssembly are the ones that have been made to build for Haiku.
++if (HAIKU AND BUILD_TESTING)
++    include(CTest)
++    add_subdirectory(Tests/LibWasm)
++endif()
++
+ if (ENABLE_GUI_TARGETS)
+     add_subdirectory(Services)
+     add_subdirectory(UI)
+ 
+     include(check_skia_confinement)
+-    set(processes_without_skia ${ladybird_helper_processes} ladybird WebDriver)
++    set(processes_without_skia ${ladybird_helper_processes} WebDriver)
++    if (TARGET ladybird)
++        list(APPEND processes_without_skia ladybird)
++    endif()
+     list(REMOVE_ITEM processes_without_skia Compositor)
+     ladybird_check_skia_confinement(${processes_without_skia})
+ endif()
+diff --git a/Cargo.lock b/Cargo.lock
+index 0c225cb6..011f6bfb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2530,15 +2530,6 @@ version = "2.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
+ 
+-[[package]]
+-name = "memoffset"
+-version = "0.7.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5de893c32cde5f383baa4c04c5d6dbdd735cfd4a794b0debdb2bb1b421da5ff4"
+-dependencies = [
+- "autocfg",
+-]
+-
+ [[package]]
+ name = "minimal-lexical"
+ version = "0.2.1"
+@@ -2634,14 +2625,8 @@ dependencies = [
+ [[package]]
+ name = "nix"
+ version = "0.26.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "598beaf3cc6fdd9a5dfb1630c2800c7acd31df7aaf0f565796fba2b53ca1af1b"
+ dependencies = [
+- "bitflags 1.3.2",
+- "cfg-if",
+  "libc",
+- "memoffset",
+- "pin-utils",
+ ]
+ 
+ [[package]]
+@@ -2862,12 +2847,6 @@ version = "0.2.17"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+ 
+-[[package]]
+-name = "pin-utils"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "13bee6c73da26345c729282832b60b0363cf3dd9f4bfd81d8551b7a1c889a113"
+-
+ [[package]]
+ name = "pkcs8"
+ version = "0.11.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 52b7fbd8..c2c4ef46 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -41,6 +41,7 @@ members = [
+     "Libraries/LibWeb/Rust",
+     "Libraries/LibWeb/HTML/Parser/Rust",
+     "Libraries/LibWebRTC/Rust",
++    "Libraries/LibWebRTC/Rust/nix",
+     "Libraries/LibWebSocket/Rust",
+     "Libraries/LibXML/Rust",
+     "Libraries/RustAllocator",
+@@ -65,6 +66,10 @@ exclude = [
+ ]
+ resolver = "2"
+ 
++# The version of nix that webrtc-util asks for does not build for Haiku.
++[patch.crates-io]
++nix = { path = "Libraries/LibWebRTC/Rust/nix" }
++
+ [profile.release]
+ panic = "abort"
+ 
+diff --git a/Libraries/CMakeLists.txt b/Libraries/CMakeLists.txt
+index c05c7477..36115030 100644
+--- a/Libraries/CMakeLists.txt
++++ b/Libraries/CMakeLists.txt
+@@ -22,7 +22,7 @@ add_subdirectory(LibThreading)
+ add_subdirectory(LibURL)
+ add_subdirectory(LibUnicode)
+ add_subdirectory(LibWasm)
+-if (NOT WIN32)
++if (NOT WIN32 AND NOT HAIKU)
+     add_subdirectory(LibWebRTC)
+ endif()
+ add_subdirectory(LibWebRTCClient)
+@@ -46,7 +46,10 @@ if (ENABLE_GUI_TARGETS)
+     add_subdirectory(LibWeb)
+     add_subdirectory(LibWakeLock)
+     add_subdirectory(LibWebView)
+-    add_subdirectory(LibGamepad)
++    # Only the interface reads gamepads, and it has the system's own way to on Haiku.
++    if (NOT HAIKU)
++        add_subdirectory(LibGamepad)
++    endif()
+ endif()
+ 
+ # FIXME: Increase support for building targets on Windows
+diff --git a/Libraries/LibCompositing/CMakeLists.txt b/Libraries/LibCompositing/CMakeLists.txt
+index b8b6a52f..2939d2a4 100644
+--- a/Libraries/LibCompositing/CMakeLists.txt
++++ b/Libraries/LibCompositing/CMakeLists.txt
+@@ -60,10 +60,10 @@ target_link_libraries(LibCompositing PUBLIC LibWebCommon)
+ target_link_libraries(LibCompositing PRIVATE LibCore LibGfx LibIPC LibThreading libcompositing_rust)
+ 
+ get_target_property(_libcompositing_rust_lib libcompositing_rust IMPORTED_LOCATION)
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     target_link_options(LibCompositing INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+-if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+     # The crate is an implementation detail of this library, and LibWeb carries its own copy of the
+     # same entry points. Keep the crate's symbols, including its copy of the Rust standard library,
+     # out of the dynamic symbol table: ELF symbol interposition would otherwise let the other Rust
+diff --git a/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs b/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs
+index 7ac56ce7..ff1c3d70 100644
+--- a/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs
++++ b/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs
+@@ -13,6 +13,10 @@ const GL_RGBA: u32 = 0x1908;
+ const GL_LUMINANCE: u32 = 0x1909;
+ const GL_LUMINANCE_ALPHA: u32 = 0x190A;
+ const GL_RG: u32 = 0x8227;
++const GL_RG_INTEGER: u32 = 0x8228;
++const GL_RED_INTEGER: u32 = 0x8D94;
++const GL_RGB_INTEGER: u32 = 0x8D98;
++const GL_RGBA_INTEGER: u32 = 0x8D99;
+ const GL_FLOAT: u32 = 0x1406;
+ const GL_HALF_FLOAT: u32 = 0x140B;
+ const GL_HALF_FLOAT_OES: u32 = 0x8D61;
+@@ -53,11 +57,11 @@ pub enum ExportFormat {
+ 
+ pub fn texture_export_format(format: u32, r#type: u32) -> Option<ExportFormat> {
+     Some(match (format, r#type) {
+-        (GL_RED, GL_UNSIGNED_BYTE) => ExportFormat::Red8,
+-        (GL_RG, GL_UNSIGNED_BYTE) => ExportFormat::RG88,
+-        (GL_RGB, GL_UNSIGNED_BYTE) => ExportFormat::RGB888,
++        (GL_RED | GL_RED_INTEGER, GL_UNSIGNED_BYTE) => ExportFormat::Red8,
++        (GL_RG | GL_RG_INTEGER, GL_UNSIGNED_BYTE) => ExportFormat::RG88,
++        (GL_RGB | GL_RGB_INTEGER, GL_UNSIGNED_BYTE) => ExportFormat::RGB888,
+         (GL_RGB, GL_UNSIGNED_SHORT_5_6_5) => ExportFormat::RGB565,
+-        (GL_RGBA, GL_UNSIGNED_BYTE) => ExportFormat::RGBA8888,
++        (GL_RGBA | GL_RGBA_INTEGER, GL_UNSIGNED_BYTE) => ExportFormat::RGBA8888,
+         // FIXME: This is not exactly the same as RGBA.
+         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => ExportFormat::RGBA4444,
+         (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1) => ExportFormat::RGBA5551,
+@@ -93,6 +97,10 @@ mod tests {
+             Some(ExportFormat::Red8)
+         );
+         assert_eq!(texture_export_format(GL_RG, GL_UNSIGNED_BYTE), Some(ExportFormat::RG88));
++        assert_eq!(
++            texture_export_format(GL_RGBA_INTEGER, GL_UNSIGNED_BYTE),
++            Some(ExportFormat::RGBA8888)
++        );
+         assert_eq!(texture_export_format(GL_RED, GL_FLOAT), Some(ExportFormat::Red32F));
+         assert_eq!(texture_export_format(GL_RG, GL_FLOAT), Some(ExportFormat::RG32F));
+         assert_eq!(texture_export_format(GL_RG, GL_HALF_FLOAT), Some(ExportFormat::RG16F));
+diff --git a/Libraries/LibCore/Environment.cpp b/Libraries/LibCore/Environment.cpp
+index 38971f21..dae86bee 100644
+--- a/Libraries/LibCore/Environment.cpp
++++ b/Libraries/LibCore/Environment.cpp
+@@ -16,6 +16,9 @@
+ #elif !defined(AK_OS_WINDOWS)
+ extern "C" char** environ;
+ #endif
++#if defined(AK_OS_HAIKU)
++#    include <unistd.h>
++#endif
+ 
+ namespace Core::Environment {
+ 
+@@ -95,7 +98,12 @@ Optional<StringView> get(StringView name, [[maybe_unused]] SecureOnly secure)
+     // Note the explicit null terminators above.
+ 
+     // FreeBSD < 14, Android, generic BSDs, and Windows do not support secure_getenv.
+-#if (defined(__FreeBSD__) && __FreeBSD__ >= 14) || (!defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_ANDROID) && !defined(AK_OS_WINDOWS))
++#if defined(AK_OS_HAIKU)
++    // Haiku has no secure_getenv() either, but says when it would give nothing.
++    char* result = nullptr;
++    if (secure != SecureOnly::Yes || !issetugid())
++        result = ::getenv(builder.string_view().characters_without_null_termination());
++#elif (defined(__FreeBSD__) && __FreeBSD__ >= 14) || (!defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_ANDROID) && !defined(AK_OS_WINDOWS))
+     char* result;
+     if (secure == SecureOnly::Yes) {
+         result = ::secure_getenv(builder.string_view().characters_without_null_termination());
+diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
+index ed8bd875..a2b0b5bc 100644
+--- a/Libraries/LibCore/LocalServer.cpp
++++ b/Libraries/LibCore/LocalServer.cpp
+@@ -13,7 +13,7 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+-#ifndef SOCK_NONBLOCK
++#if !defined(SOCK_NONBLOCK) || defined(AK_OS_HAIKU)
+ #    include <sys/ioctl.h>
+ #endif
+ 
+diff --git a/Libraries/LibCore/Socket.h b/Libraries/LibCore/Socket.h
+index 7ecf336d..85acb843 100644
+--- a/Libraries/LibCore/Socket.h
++++ b/Libraries/LibCore/Socket.h
+@@ -360,7 +360,11 @@ public:
+ 
+     virtual ~LocalSocket() { close(); }
+ 
++#if defined(AK_OS_HAIKU)
++    static constexpr size_t MAX_TRANSFER_FDS = 16;
++#else
+     static constexpr size_t MAX_TRANSFER_FDS = 128;
++#endif
+ 
+ private:
+     explicit LocalSocket(PreventSIGPIPE prevent_sigpipe = PreventSIGPIPE::Yes)
+diff --git a/Libraries/LibFetch/CMakeLists.txt b/Libraries/LibFetch/CMakeLists.txt
+index 6fef170c..8b92d0ef 100644
+--- a/Libraries/LibFetch/CMakeLists.txt
++++ b/Libraries/LibFetch/CMakeLists.txt
+@@ -69,7 +69,7 @@ target_link_libraries(LibFetch PUBLIC LibWebCommon)
+ target_link_libraries(LibFetch PRIVATE LibCore LibCrypto LibHTTP LibIPC LibRequests LibTextCodec LibURL libweb_content_blocker_rust)
+ 
+ import_rust_crate(MANIFEST_PATH ContentBlocker/Rust/Cargo.toml CRATE_NAME libweb_content_blocker_rust FEATURES allocator FFI_HEADER ContentBlockerRustFFI.h)
+-if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+     # NB: The crate is an implementation detail of this library. Keep its symbols, including its copy of the Rust
+     #     standard library, out of the dynamic symbol table, as ELF symbol interposition would otherwise let the other
+     #     copies in the process bind to this one.
+diff --git a/Libraries/LibHTTP/CMakeLists.txt b/Libraries/LibHTTP/CMakeLists.txt
+index 9cf2b879..d0bec6d1 100644
+--- a/Libraries/LibHTTP/CMakeLists.txt
++++ b/Libraries/LibHTTP/CMakeLists.txt
+@@ -29,7 +29,7 @@ target_link_libraries(libhttp_rust INTERFACE OpenSSL::Crypto)
+ 
+ ladybird_lib(LibHTTP http)
+ target_link_libraries(LibHTTP PRIVATE LibCore LibCrypto LibFileSystem LibIPC LibRegex LibTextCodec LibUnicode LibURL libhttp_rust)
+-if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+     # NB: The crate is an implementation detail of this library, and other libraries carry their own copies of it. Keep
+     #     its symbols, including its copy of the Rust standard library, out of the dynamic symbol table, as ELF symbol
+     #     interposition would otherwise let the other copies in the process bind to this one.
+diff --git a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
+index 3359cc25..0e87c524 100644
+--- a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
++++ b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
+@@ -949,7 +949,7 @@ pub fn transfer_file_through_socket(
+ ) -> io::Result<u64> {
+     use std::os::fd::AsRawFd;
+ 
+-    let invalid_range = |_| io::Error::from(io::ErrorKind::InvalidInput);
++    let invalid_range = |_: std::num::TryFromIntError| io::Error::from(io::ErrorKind::InvalidInput);
+ 
+     #[cfg(target_os = "linux")]
+     {
+diff --git a/Libraries/LibIPC/CMakeLists.txt b/Libraries/LibIPC/CMakeLists.txt
+index 6bfe8848..5145330b 100644
+--- a/Libraries/LibIPC/CMakeLists.txt
++++ b/Libraries/LibIPC/CMakeLists.txt
+@@ -35,11 +35,11 @@ endif()
+ 
+ ladybird_lib(LibIPC ipc)
+ target_link_libraries(LibIPC PRIVATE LibCore LibThreading LibURL libipc_rust)
+-if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+     # NB: The crate is an implementation detail of this library, and other libraries carry their own copies of it. Keep
+     #     its symbols, including its copy of the Rust standard library, out of the dynamic symbol table, as ELF symbol
+     #     interposition would otherwise let the other copies in the process bind to this one.
+     target_link_options(LibIPC PRIVATE LINKER:--exclude-libs=liblibipc_rust.a)
+-elseif (LINUX OR BSD)
++elseif (LINUX OR BSD OR HAIKU)
+     target_link_options(LibIPC INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+diff --git a/Libraries/LibIPC/Rust/src/socket.rs b/Libraries/LibIPC/Rust/src/socket.rs
+index 47ed2c0c..1d423283 100644
+--- a/Libraries/LibIPC/Rust/src/socket.rs
++++ b/Libraries/LibIPC/Rust/src/socket.rs
+@@ -19,7 +19,11 @@ use std::io;
+ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+ 
+ /// The most descriptors one `sendmsg()` carries, as `Core::LocalSocket::MAX_TRANSFER_FDS`.
++#[cfg(not(target_os = "haiku"))]
+ pub const MAX_TRANSFER_FDS: usize = 128;
++// NB: Haiku refuses a message with more than 32 with ENOBUFS, and did so above 16 before 2025.
++#[cfg(target_os = "haiku")]
++pub const MAX_TRANSFER_FDS: usize = 16;
+ 
+ fn control_buffer_size(fd_count: usize) -> usize {
+     // NB: CMSG_SPACE() only computes a size.
+diff --git a/Libraries/LibJS/CMakeLists.txt b/Libraries/LibJS/CMakeLists.txt
+index 8b6d2bb1..06bdfdd4 100644
+--- a/Libraries/LibJS/CMakeLists.txt
++++ b/Libraries/LibJS/CMakeLists.txt
+@@ -82,7 +82,7 @@ if (LIBJS_FOLDED_INTO_LIBWEB)
+         $<TARGET_OBJECTS:LibJSObjects>
+         LibJSHeaders libjs_rust AK LibCore LibGC LibSyntax LibTextCodec
+     )
+-    if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++    if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+         # The tool's copy of the runtime, with its Rust standard library, stays out of its dynamic symbol table, as the
+         # copy in LibJS's own library does.
+         target_link_options(LibJSStandalone INTERFACE
+@@ -132,11 +132,11 @@ function(import_js_runtime_program_crate)
+         $<TARGET_OBJECTS:LibJSObjects>
+         LibJSHeaders ${ARG_CRATE_NAME} AK LibCore LibGC LibSyntax LibTextCodec
+     )
+-    if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++    if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+         target_link_options(${ARG_CRATE_NAME}_libraries INTERFACE
+             "LINKER:--exclude-libs,$<TARGET_FILE_NAME:${ARG_CRATE_NAME}>"
+         )
+-    elseif ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++    elseif ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+         target_link_options(${ARG_CRATE_NAME}_libraries INTERFACE LINKER:--allow-multiple-definition)
+     endif()
+ endfunction()
+diff --git a/Libraries/LibJS/Rust/CMakeLists.txt b/Libraries/LibJS/Rust/CMakeLists.txt
+index 22335235..17849007 100644
+--- a/Libraries/LibJS/Rust/CMakeLists.txt
++++ b/Libraries/LibJS/Rust/CMakeLists.txt
+@@ -21,7 +21,7 @@ import_rust_crate(
+ 
+ # The runtime allocates its cells from LibGC, and its regex engine reads Unicode properties from LibUnicode.
+ target_link_libraries(libjs_rust INTERFACE LibGC LibUnicode)
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     # The staticlib carries its own copy of the Rust standard library and of the Rust crates it shares with
+     # LibUnicode, whose exported symbols then appear twice in static ELF links.
+     target_link_options(libjs_rust INTERFACE LINKER:--allow-multiple-definition)
+diff --git a/Libraries/LibJS/Rust/src/runtime/bound_function.rs b/Libraries/LibJS/Rust/src/runtime/bound_function.rs
+index 1b2f0bb1..fe3a1ae9 100644
+--- a/Libraries/LibJS/Rust/src/runtime/bound_function.rs
++++ b/Libraries/LibJS/Rust/src/runtime/bound_function.rs
+@@ -108,8 +108,11 @@ pub const BOUND_FUNCTION_LENGTH_OFFSET: u32 = 0;
+ pub const BOUND_FUNCTION_NAME_OFFSET: u32 = 1;
+ 
+ impl BoundFunction {
++    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+     pub(crate) const TARGET_OFFSET: usize = core::mem::offset_of!(Self, bound_target_function);
++    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+     pub(crate) const THIS_OFFSET: usize = core::mem::offset_of!(Self, bound_this);
++    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+     pub(crate) const ARGUMENT_COUNT_OFFSET: usize = core::mem::offset_of!(Self, bound_arguments.count);
+ 
+     // 10.4.1.3 BoundFunctionCreate ( targetFunction, boundThis, boundArgs ), https://tc39.es/ecma262/#sec-boundfunctioncreate
+diff --git a/Libraries/LibMedia/Rust/src/video_surface.rs b/Libraries/LibMedia/Rust/src/video_surface.rs
+index dc498517..eaaa5c94 100644
+--- a/Libraries/LibMedia/Rust/src/video_surface.rs
++++ b/Libraries/LibMedia/Rust/src/video_surface.rs
+@@ -6,6 +6,7 @@
+ 
+ use crate::gfx::IntSize;
+ use crate::subsampling::Subsampling;
++#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+ use ak::error::ErrorOr;
+ use libipc_rust::wire::{Decode, DecodeError, Decoder, Encode, EncodeError, Encoder};
+ 
+diff --git a/Libraries/LibMediaCodecs/CMakeLists.txt b/Libraries/LibMediaCodecs/CMakeLists.txt
+index 4d630060..6620d1fd 100644
+--- a/Libraries/LibMediaCodecs/CMakeLists.txt
++++ b/Libraries/LibMediaCodecs/CMakeLists.txt
+@@ -30,7 +30,7 @@ set(SOURCES
+     VideoSurface.cpp
+ )
+ 
+-if (LINUX)
++if (LINUX OR HAIKU)
+     list(APPEND SOURCES
+         FFmpeg/SystemFFmpeg.cpp
+     )
+@@ -121,7 +121,7 @@ if (ANDROID)
+     target_include_directories(LibMediaCodecs PRIVATE ${FFMPEG_INCLUDE_DIRS})
+     target_link_directories(LibMediaCodecs PRIVATE ${FFMPEG_LIBRARY_DIRS})
+     target_link_libraries(LibMediaCodecs PRIVATE ${FFMPEG_LIBRARIES})
+-elseif (LINUX)
++elseif (LINUX OR HAIKU)
+     # A system FFmpeg may be loaded beside the bundled one, so the bundled one is loaded with RTLD_LOCAL rather than
+     # linked, which keeps its symbols from taking the place of the system one's.
+     ladybird_use_bundled_ffmpeg_headers(LibMediaCodecs)
+@@ -133,7 +133,7 @@ else()
+     target_link_libraries(LibMediaCodecs PRIVATE PkgConfig::AVCODEC PkgConfig::AVUTIL PkgConfig::LIBSWRESAMPLE)
+ endif()
+ 
+-if (LINUX)
++if (LINUX OR HAIKU)
+     target_link_libraries(LibMediaCodecs PRIVATE ${CMAKE_DL_LIBS})
+ endif()
+ 
+diff --git a/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.cpp b/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.cpp
+index 98e9098c..f3d0bcfb 100644
+--- a/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.cpp
++++ b/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.cpp
+@@ -11,7 +11,7 @@
+ #include <LibMediaCodecs/FFmpeg/FFmpegHelpers.h>
+ #include <LibPlatformFeatures/ProcessFeatures.h>
+ 
+-#ifdef AK_OS_LINUX
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+ #    include <LibMediaCodecs/FFmpeg/SystemFFmpeg.h>
+ #endif
+ 
+@@ -148,7 +148,7 @@ FFmpegFunctions const* ladybird_media_ffmpeg_bundled_library()
+ 
+ FFmpegFunctions const* ladybird_media_ffmpeg_system_library()
+ {
+-#ifdef AK_OS_LINUX
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+     auto const* library = SystemFFmpeg::the();
+     if (library == nullptr)
+         return nullptr;
+@@ -401,7 +401,7 @@ void ladybird_media_ffmpeg_decoder_release_frame(FFmpegDecoderSession* session)
+     session->functions.av_frame_unref(session->frame);
+ }
+ 
+-#ifdef AK_OS_LINUX
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+ 
+ void ladybird_media_ffmpeg_load_system_library()
+ {
+diff --git a/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.h b/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.h
+index 4fecba75..6bbec940 100644
+--- a/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.h
++++ b/Libraries/LibMediaCodecs/FFmpeg/FFmpegDecoderShim.h
+@@ -167,7 +167,7 @@ MEDIACODECS_API LadybirdMediaFFmpegResult ladybird_media_ffmpeg_decoder_audio_fr
+ MEDIACODECS_API void ladybird_media_ffmpeg_decoder_flush(Media::FFmpeg::FFmpegDecoderSession*);
+ MEDIACODECS_API void ladybird_media_ffmpeg_decoder_release_frame(Media::FFmpeg::FFmpegDecoderSession*);
+ 
+-#ifdef AK_OS_LINUX
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+ // For tests, which run against libraries that the process does not load on its own.
+ MEDIACODECS_API void ladybird_media_ffmpeg_load_system_library();
+ MEDIACODECS_API LadybirdMediaFFmpegResult ladybird_media_ffmpeg_library_load_from_path(LadybirdMediaBytes path, Media::FFmpeg::SystemFFmpeg**);
+diff --git a/Libraries/LibMediaCodecs/Rust/src/decoder_registrations.rs b/Libraries/LibMediaCodecs/Rust/src/decoder_registrations.rs
+index a7c1953a..d54b5d55 100644
+--- a/Libraries/LibMediaCodecs/Rust/src/decoder_registrations.rs
++++ b/Libraries/LibMediaCodecs/Rust/src/decoder_registrations.rs
+@@ -11,7 +11,7 @@ use crate::ffmpeg::ffmpeg_vaapi_video_decoder::FFmpegVAAPIVideoDecoder;
+ use crate::ffmpeg::ffmpeg_video_decoder::FFmpegVideoDecoder;
+ #[cfg(target_os = "linux")]
+ use crate::ffmpeg::ffmpeg_vulkan_video_decoder::FFmpegVulkanVideoDecoder;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "haiku"))]
+ use crate::ffmpeg::system_ffmpeg_decoders;
+ #[cfg(target_os = "macos")]
+ use crate::video_toolbox::video_toolbox_video_decoder::VideoToolboxVideoDecoder;
+@@ -71,7 +71,7 @@ pub fn ffmpeg_video_decoders() -> &'static [VideoDecoderRegistration] {
+             capabilities: FFmpegVideoDecoder::capabilities,
+             create: FFmpegVideoDecoder::try_create,
+         },
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "haiku"))]
+         VideoDecoderRegistration::Functions {
+             capabilities: system_ffmpeg_decoders::system_ffmpeg_video_decoder_capabilities,
+             create: system_ffmpeg_decoders::create_system_ffmpeg_video_decoder,
+diff --git a/Libraries/LibMediaCodecs/Rust/src/ffmpeg/mod.rs b/Libraries/LibMediaCodecs/Rust/src/ffmpeg/mod.rs
+index 5a566f2f..eb5d4867 100644
+--- a/Libraries/LibMediaCodecs/Rust/src/ffmpeg/mod.rs
++++ b/Libraries/LibMediaCodecs/Rust/src/ffmpeg/mod.rs
+@@ -18,6 +18,6 @@ pub mod ffmpeg_vaapi_video_decoder;
+ pub mod ffmpeg_video_decoder;
+ #[cfg(all(feature = "platform-decoders", target_os = "linux"))]
+ pub mod ffmpeg_vulkan_video_decoder;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "haiku"))]
+ pub mod system_ffmpeg_decoders;
+ pub mod video_frames_awaiting_output;
+diff --git a/Libraries/LibRegex/CMakeLists.txt b/Libraries/LibRegex/CMakeLists.txt
+index 26828179..dbe50415 100644
+--- a/Libraries/LibRegex/CMakeLists.txt
++++ b/Libraries/LibRegex/CMakeLists.txt
+@@ -7,6 +7,6 @@ ladybird_lib(LibRegex regex EXPLICIT_SYMBOL_EXPORT)
+ 
+ import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libregex_rust FEATURES allocator FFI_HEADER RustFFI.h)
+ target_link_libraries(LibRegex PRIVATE libregex_rust LibUnicode)
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     target_link_options(LibRegex INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+diff --git a/Libraries/LibThreading/ThreadPOSIX.cpp b/Libraries/LibThreading/ThreadPOSIX.cpp
+index 7367f3ac..2d30e67d 100644
+--- a/Libraries/LibThreading/ThreadPOSIX.cpp
++++ b/Libraries/LibThreading/ThreadPOSIX.cpp
+@@ -29,8 +29,8 @@ ErrorOr<void> Thread::try_start()
+     pthread_attr_t attr;
+     pthread_attr_init(&attr);
+     auto stack_size = m_stack_size;
+-#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID) && !defined(AK_LIBC_GLIBC)
+-    // musl gives a thread only 128 KiB of stack by default, where glibc gives it as much as the main thread's stack size
++#if defined(AK_OS_HAIKU) || (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID) && !defined(AK_LIBC_GLIBC))
++    // musl gives a thread only 128 KiB of stack by default, and Haiku 256 KiB, where glibc gives it as much as the main thread's stack size
+     // limit, which is 8 MiB on most systems. Deep recursion in script, regular expressions, or layout would overflow it.
+     if (stack_size == 0)
+         stack_size = 8 * MiB;
+diff --git a/Libraries/LibWasm/Engine/build.rs b/Libraries/LibWasm/Engine/build.rs
+index 31c0a909..89127503 100644
+--- a/Libraries/LibWasm/Engine/build.rs
++++ b/Libraries/LibWasm/Engine/build.rs
+@@ -50,7 +50,7 @@ fn main() {
+     // `secondary_stack` in AK/Rust/src/lib.rs).
+     let pointer_width = env::var("CARGO_CFG_TARGET_POINTER_WIDTH").expect("CARGO_CFG_TARGET_POINTER_WIDTH");
+     let is_miri = env::var_os("CARGO_CFG_MIRI").is_some();
+-    if matches!(os.as_str(), "linux" | "macos" | "windows") && pointer_width == "64" && !is_miri {
++    if matches!(os.as_str(), "linux" | "macos" | "haiku" | "windows") && pointer_width == "64" && !is_miri {
+         println!("cargo:rustc-cfg=wasm_suspendable_calls");
+     }
+ 
+diff --git a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+index 437d65fc..993179e8 100644
+--- a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
++++ b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+@@ -103,10 +103,10 @@ pub fn cpu_supports_jit() -> bool {
+ #[cfg(target_arch = "x86_64")]
+ use std::arch::is_x86_feature_detected as is_cpu_feature_detected;
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(target_arch = "aarch64", not(target_os = "haiku")))]
+ use std::arch::is_aarch64_feature_detected as is_cpu_feature_detected;
+ 
+-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
++#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", not(target_os = "haiku"))))]
+ macro_rules! missing_cpu_features {
+     ($($feature:tt),+) => {{
+         let mut missing = Vec::new();
+@@ -134,11 +134,54 @@ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt")
+ }
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(target_arch = "aarch64", not(target_os = "haiku")))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("neon", "lse", "rdm")
+ }
+ 
++/// Haiku does not tell programs what an AArch64 CPU has, and the standard library then reports every feature as
++/// missing. An instruction of each is run once instead, to see whether it is one the CPU knows.
++#[cfg(all(target_arch = "aarch64", target_os = "haiku"))]
++fn missing_interpreter_cpu_features() -> Vec<&'static str> {
++    use std::sync::OnceLock;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    static IS_UNKNOWN: AtomicBool = AtomicBool::new(false);
++    static MISSING: OnceLock<Vec<&'static str>> = OnceLock::new();
++
++    extern "C" fn skip_instruction(_: i32, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
++        unsafe { *fault::pc_and_first_argument(context).0 += 4 };
++        IS_UNKNOWN.store(true, Ordering::SeqCst);
++    }
++
++    MISSING
++        .get_or_init(|| unsafe {
++            let mut action: libc::sigaction = std::mem::zeroed();
++            let mut previous: libc::sigaction = std::mem::zeroed();
++            action.sa_sigaction = skip_instruction as *const () as usize;
++            action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
++            libc::sigemptyset(&raw mut action.sa_mask);
++            libc::sigaction(libc::SIGILL, &raw const action, &raw mut previous);
++
++            let mut missing = Vec::new();
++            let mut word = 0u64;
++            // ldadd x9, x9, [x10]
++            std::arch::asm!(".inst 0xf8290149", inout("x9") 0u64 => _, in("x10") &raw mut word);
++            if IS_UNKNOWN.swap(false, Ordering::SeqCst) {
++                missing.push("lse");
++            }
++            // sqrdmlah v0.2s, v1.2s, v2.2s
++            std::arch::asm!(".inst 0x2e828420", inout("v0") 0u64 => _, in("v1") 0u64, in("v2") 0u64);
++            if IS_UNKNOWN.swap(false, Ordering::SeqCst) {
++                missing.push("rdm");
++            }
++
++            libc::sigaction(libc::SIGILL, &raw const previous, std::ptr::null_mut());
++            missing
++        })
++        .clone()
++}
++
+ #[cfg(target_arch = "aarch64")]
+ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_interpreter_cpu_features()
+@@ -167,7 +210,7 @@ pub fn stack_limit(reserve: usize) -> u64 {
+ }
+ 
+ #[cfg(all(wasm_interpreter, unix))]
+-mod fault {
++pub(super) mod fault {
+     use super::{interpreter_code_range, memory_fault_handler};
+     use crate::runtime::memory::is_in_any_reservation;
+     use std::sync::Once;
+@@ -208,6 +251,46 @@ mod fault {
+         }
+     }
+ 
++    #[cfg(target_os = "haiku")]
++    unsafe fn instruction_pointer(context: *mut libc::c_void) -> *mut usize {
++        unsafe { pc_and_first_argument(context).0.cast() }
++    }
++
++    #[cfg(all(target_os = "haiku", target_arch = "x86_64"))]
++    pub(in crate::runtime) unsafe fn pc_and_first_argument(context: *mut libc::c_void) -> (*mut u64, *mut u64) {
++        unsafe {
++            let registers = &raw mut (*context.cast::<libc::ucontext_t>()).uc_mcontext;
++            ((&raw mut (*registers).rip).cast(), (&raw mut (*registers).rdi).cast())
++        }
++    }
++
++    // The libc crate has no ucontext_t for Haiku on AArch64. These are <signal.h>'s ucontext_t and vregs.
++    #[cfg(all(target_os = "haiku", target_arch = "aarch64"))]
++    pub(in crate::runtime) unsafe fn pc_and_first_argument(context: *mut libc::c_void) -> (*mut u64, *mut u64) {
++        #[repr(C)]
++        struct Registers {
++            x: [u64; 30],
++            lr: u64,
++            sp: u64,
++            elr: u64,
++            spsr: u64,
++            fp_q: [u128; 32],
++            fpsr: u32,
++            fpcr: u32,
++        }
++        #[repr(C)]
++        struct Context {
++            uc_link: *mut Context,
++            uc_sigmask: libc::sigset_t,
++            uc_stack: libc::stack_t,
++            uc_mcontext: Registers,
++        }
++        unsafe {
++            let registers = &raw mut (*context.cast::<Context>()).uc_mcontext;
++            (&raw mut (*registers).elr, (&raw mut (*registers).x).cast())
++        }
++    }
++
+     unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+         unsafe {
+             let previous = if signal == libc::SIGSEGV {
+diff --git a/Libraries/LibWasm/Engine/src/runtime/jit.rs b/Libraries/LibWasm/Engine/src/runtime/jit.rs
+index 3849b828..0c637327 100644
+--- a/Libraries/LibWasm/Engine/src/runtime/jit.rs
++++ b/Libraries/LibWasm/Engine/src/runtime/jit.rs
+@@ -121,10 +121,13 @@ pub fn options() -> Options {
+         // NB: Only where compiled code can trap on memory faults (see `redirect_fault()`) and have executable memory.
+         options.enabled &= cfg!(any(
+             all(
+-                any(target_os = "linux", target_os = "macos", windows),
++                any(target_os = "linux", target_os = "macos", target_os = "haiku", windows),
+                 target_arch = "x86_64"
+             ),
+-            all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64")
++            all(
++                any(target_os = "linux", target_os = "macos", target_os = "haiku"),
++                target_arch = "aarch64"
++            )
+         ));
+         options.enabled &= super::interpreter::cpu_supports_jit();
+         options
+@@ -418,9 +421,36 @@ pub unsafe fn redirect_fault(context: *mut libc::c_void) -> bool {
+     }
+ }
+ 
++/// Redirects a memory fault in compiled code to the trap exit. `context` is the signal handler's.
++///
++/// # Safety
++///
++/// Only the fault handler calls this, with its context.
++#[cfg(target_os = "haiku")]
++pub unsafe fn redirect_fault(context: *mut libc::c_void) -> bool {
++    unsafe {
++        let (pc, first_argument) = super::interpreter::fault::pc_and_first_argument(context);
++        let Some(stubs) = native::STUBS.get().and_then(Option::as_ref) else {
++            return false;
++        };
++        if !CODE_RANGES.contains(*pc as usize) {
++            return false;
++        }
++        *pc = stubs.trap_exit;
++        *first_argument = u64::from(crate::abi::TRAP_MEMORY_OUT_OF_BOUNDS);
++        true
++    }
++}
++
+ #[cfg(not(any(
+-    all(any(target_os = "linux", target_os = "macos", windows), target_arch = "x86_64"),
+-    all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64")
++    all(
++        any(target_os = "linux", target_os = "macos", target_os = "haiku", windows),
++        target_arch = "x86_64"
++    ),
++    all(
++        any(target_os = "linux", target_os = "macos", target_os = "haiku"),
++        target_arch = "aarch64"
++    )
+ )))]
+ pub unsafe fn redirect_fault(_context: *mut libc::c_void) -> bool {
+     false
+diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
+index abc001d6..41d72271 100644
+--- a/Libraries/LibWeb/CMakeLists.txt
++++ b/Libraries/LibWeb/CMakeLists.txt
+@@ -779,7 +779,7 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libweb_rust)
+ target_link_libraries(LibWeb PRIVATE libweb_bindings_rust)
+ get_target_property(_libweb_rust_lib libweb_bindings_rust IMPORTED_LOCATION)
+ set_property(SOURCE HTML/Parser/HTMLParser.cpp APPEND PROPERTY OBJECT_DEPENDS ${_libweb_rust_lib})
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     target_link_options(LibWeb INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+ 
+diff --git a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp b/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
+index a79c2dad..fe3176f4 100644
+--- a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
++++ b/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
+@@ -85,10 +85,35 @@ void AudioFrameFanout::deliver(float const* samples, size_t frame_count, u8 chan
+     }
+ }
+ 
++void SharedAudioSource::add_fanout(NonnullRefPtr<AudioFrameFanout> fanout)
++{
++    MutexLocker locker(m_mutex);
++    m_fanouts.append(move(fanout));
++}
++
++void SharedAudioSource::remove_fanout(AudioFrameFanout const& fanout)
++{
++    MutexLocker locker(m_mutex);
++    m_fanouts.remove_first_matching([&](auto const& existing) { return existing.ptr() == &fanout; });
++}
++
++void SharedAudioSource::deliver(float const* samples, size_t frame_count, u8 channel_count, u32 sample_rate, MonotonicTime captured_at)
++{
++    Vector<NonnullRefPtr<AudioFrameFanout>> fanouts;
++    {
++        MutexLocker locker(m_mutex);
++        fanouts = m_fanouts;
++    }
++    for (auto const& fanout : fanouts)
++        fanout->deliver(samples, frame_count, channel_count, sample_rate, captured_at);
++}
++
+ MediaStreamTrack::MediaStreamTrack()
+     : DOM::EventTarget()
+     , m_audio_fanout(adopt_ref(*new AudioFrameFanout))
++    , m_shared_audio_source(adopt_ref(*new SharedAudioSource))
+ {
++    m_shared_audio_source->add_fanout(m_audio_fanout);
+ }
+ 
+ MediaStreamTrack::~MediaStreamTrack() = default;
+@@ -298,6 +323,11 @@ GC::Ref<MediaStreamTrack> MediaStreamTrack::clone() const
+     }
+     if (track_clone->m_state == MediaStreamTrackState::Live && is_audio() && device_id().has_value())
+         track_clone->start_audio_capture();
++    // NB: A clone of a microphone's track captures for itself. Any other audio is given to the track by its source.
++    if (track_clone->m_state == MediaStreamTrackState::Live && is_audio() && !device_id().has_value()) {
++        track_clone->m_shared_audio_source = m_shared_audio_source;
++        m_shared_audio_source->add_fanout(track_clone->m_audio_fanout);
++    }
+     if (track_clone->m_state == MediaStreamTrackState::Live && m_video_picture_source) {
+         track_clone->set_video_picture_source(*m_video_picture_source);
+         // The clone shows what this track is showing, without waiting for the source to have something new.
+@@ -388,7 +418,7 @@ void MediaStreamTrack::remove_audio_sink(AudioFrameSink const& sink)
+ 
+ void MediaStreamTrack::deliver_audio_frames(float const* samples, size_t frame_count, u8 channel_count, u32 sample_rate, MonotonicTime captured_at)
+ {
+-    m_audio_fanout->deliver(samples, frame_count, channel_count, sample_rate, captured_at);
++    m_shared_audio_source->deliver(samples, frame_count, channel_count, sample_rate, captured_at);
+ }
+ 
+ void MediaStreamTrack::add_video_sink(NonnullRefPtr<VideoFrameSink> sink)
+@@ -679,6 +709,7 @@ void MediaStreamTrack::finalize()
+     // the callback only references the atomically ref-counted fan-out, never this GC-managed
+     // track.
+     stop_audio_capture();
++    m_shared_audio_source->remove_fanout(m_audio_fanout);
+     stop_video_encoders();
+     if (auto source = move(m_video_picture_source))
+         source->remove_track(*this);
+diff --git a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.h b/Libraries/LibWeb/MediaCapture/MediaStreamTrack.h
+index 36ac720a..789b2690 100644
+--- a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.h
++++ b/Libraries/LibWeb/MediaCapture/MediaStreamTrack.h
+@@ -94,6 +94,19 @@ private:
+     Vector<float> m_scratch;
+ };
+ 
++// What a page or a peer gives as a track's audio, which the track shares with its clones: each of them is heard on its
++// own, and so is still heard once the track it was cloned from is disabled or has ended.
++class SharedAudioSource final : public AtomicRefCounted<SharedAudioSource> {
++public:
++    void add_fanout(NonnullRefPtr<AudioFrameFanout>);
++    void remove_fanout(AudioFrameFanout const&);
++    void deliver(float const* samples, size_t frame_count, u8 channel_count, u32 sample_rate, MonotonicTime captured_at);
++
++private:
++    Mutex m_mutex;
++    Vector<NonnullRefPtr<AudioFrameFanout>> m_fanouts;
++};
++
+ class EncodedVideoSource;
+ class VideoPictureSource;
+ class VideoTrackEncoder;
+@@ -262,6 +275,7 @@ private:
+     HashMap<Media::CodecID, NonnullRefPtr<VideoTrackEncoder>> m_video_encoders;
+ 
+     NonnullRefPtr<AudioFrameFanout> m_audio_fanout;
++    NonnullRefPtr<SharedAudioSource> m_shared_audio_source;
+     RefPtr<Audio::RecordStream> m_audio_capture_stream;
+     bool m_audio_capture_start_pending { false };
+     u64 m_audio_capture_request_id { 0 };
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+index b180a706..82c3fe85 100644
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -4384,6 +4384,9 @@ void Application::apply_content_blocking_policy(WebContentPage& page)
+ void Application::content_blocker_settings_changed(Badge<ApplicationSettingsObserver>)
+ {
+     apply_content_blocker_settings();
++    // A list that was just enabled may never have been downloaded.
++    if (content_blocking_enabled())
++        start_content_blocker_list_update(ContentBlockerListUpdateTrigger::Automatic);
+ }
+ 
+ void Application::apply_content_blocker_settings()
+diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
+index fbd02f8e..047387e6 100644
+--- a/Libraries/LibWebView/CMakeLists.txt
++++ b/Libraries/LibWebView/CMakeLists.txt
+@@ -244,7 +244,7 @@ import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libwebview_rust FEATU
+ # The crate calls OpenSSL through libcrypto_rust, which leaves linking it to its users.
+ target_link_libraries(libwebview_rust INTERFACE OpenSSL::Crypto)
+ target_link_libraries(LibWebView PRIVATE libwebview_rust)
+-if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+     # NB: The crate is an implementation detail of this library. Keep its symbols, including its copy of the Rust
+     #     standard library, out of the dynamic symbol table, as ELF symbol interposition would otherwise let the other
+     #     copies in the process bind to this one.
+diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
+index dcd5cf10..b42a1803 100644
+--- a/Libraries/LibWebView/Process.cpp
++++ b/Libraries/LibWebView/Process.cpp
+@@ -544,12 +544,16 @@ ErrorOr<Core::SocketHandle> Process::create_ipc_socket(ByteString const& socket_
+     TRY(Core::System::fcntl(socket.fd(), F_SETFD, FD_CLOEXEC));
+ #    endif
+ 
+-#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD)
++#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD) && !defined(AK_OS_HAIKU)
+     TRY(Core::System::fchmod(socket.fd(), 0600));
+ #    endif
+ #endif
+ 
+     TRY(Core::System::bind(socket.native(), reinterpret_cast<sockaddr*>(&*socket_address_un), sizeof(*socket_address_un)));
++#if defined(AK_OS_HAIKU)
++    // NB: A socket has no mode of its own on Haiku, but its file does. Nobody can connect before listen().
++    TRY(Core::System::chmod(socket_path, 0600));
++#endif
+     TRY(Core::System::listen(socket.native(), 16));
+ 
+     return socket;
+diff --git a/Libraries/LibXML/CMakeLists.txt b/Libraries/LibXML/CMakeLists.txt
+index 25ab0f96..0a0384ae 100644
+--- a/Libraries/LibXML/CMakeLists.txt
++++ b/Libraries/LibXML/CMakeLists.txt
+@@ -7,6 +7,6 @@ ladybird_lib(LibXML xml EXPLICIT_SYMBOL_EXPORT)
+ 
+ import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libxml_rust FEATURES allocator FFI_HEADER RustFFI.h)
+ target_link_libraries(LibXML PRIVATE libxml_rust)
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     target_link_options(LibXML INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+diff --git a/Meta/CMake/audio.cmake b/Meta/CMake/audio.cmake
+index 2fa79829..905a898d 100644
+--- a/Meta/CMake/audio.cmake
++++ b/Meta/CMake/audio.cmake
+@@ -4,6 +4,9 @@ include_guard()
+ if (APPLE AND NOT IOS)
+     set(LADYBIRD_AUDIO_BACKEND "AUDIO_UNIT")
+     return()
++elseif (HAIKU)
++    set(LADYBIRD_AUDIO_BACKEND "MEDIA_KIT")
++    return()
+ elseif (NOT WIN32)
+     pkg_check_modules(PULSEAUDIO IMPORTED_TARGET libpulse)
+ 
+diff --git a/Meta/CMake/check_for_dependencies.cmake b/Meta/CMake/check_for_dependencies.cmake
+index 0b006508..d405139e 100644
+--- a/Meta/CMake/check_for_dependencies.cmake
++++ b/Meta/CMake/check_for_dependencies.cmake
+@@ -2,7 +2,7 @@ include_guard()
+ 
+ find_package(PkgConfig REQUIRED)
+ 
+-if (NOT WIN32 AND NOT ANDROID)
++if (NOT WIN32 AND NOT ANDROID AND NOT HAIKU)
+     pkg_check_modules(LIBEDIT REQUIRED IMPORTED_TARGET libedit)
+ endif()
+ 
+@@ -35,7 +35,7 @@ endif()
+ 
+ # LibMediaCodecs loads these at runtime on Linux, rather than linking them, and the install rules ship them. CMake 3.25.0
+ # also sets LINUX for Android, which links FFmpeg.
+-if (LINUX AND NOT ANDROID)
++if ((LINUX AND NOT ANDROID) OR HAIKU)
+     foreach (library IN ITEMS AVCODEC LIBSWRESAMPLE)
+         # pkg-config leaves out the directory of a library in a default one, so the path it was resolved to is used.
+         set(LADYBIRD_BUNDLED_${library}_LIBRARY "${${library}_LINK_LIBRARIES}")
+@@ -121,7 +121,9 @@ endif()
+ find_package(CURL REQUIRED)
+ find_package(ICU 78.3 EXACT REQUIRED COMPONENTS data i18n uc)
+ find_package(OpenSSL REQUIRED)
+-find_package(SDL3 CONFIG REQUIRED)
++if (NOT HAIKU)
++    find_package(SDL3 CONFIG REQUIRED)
++endif()
+ find_package(simdjson CONFIG REQUIRED)
+ find_package(SQLite3 REQUIRED)
+ find_package(Threads REQUIRED)
+@@ -190,7 +192,7 @@ else()
+     set(HAS_DIRECTX OFF CACHE BOOL "" FORCE)
+ endif()
+ 
+-if (ENABLE_GUI_TARGETS AND NOT ANDROID)
++if (ENABLE_GUI_TARGETS AND NOT ANDROID AND NOT HAIKU)
+     set(LADYBIRD_QT_COMPONENTS Core Gui Widgets)
+     if (NOT APPLE)
+         list(APPEND LADYBIRD_QT_COMPONENTS Positioning)
+diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
+index 54fe2268..83bb89d7 100644
+--- a/Meta/CMake/cmake_options.cmake
++++ b/Meta/CMake/cmake_options.cmake
+@@ -9,9 +9,9 @@ option(ENABLE_ALL_THE_DEBUG_MACROS "Enable all debug macros to validate they sti
+ option(INCLUDE_WASM_SPEC_TESTS "Download and include the WebAssembly spec testsuite" OFF)
+ option(BUILD_BROWSER_TESTS_ONLY "Only build the tests that run the browser's own executables" OFF)
+ 
+-# The optimizing JIT for JavaScript generates code for x86-64 and AArch64 on Linux and macOS, and for x86-64 on Windows.
++# The optimizing JIT for JavaScript generates code for x86-64 and AArch64 on Linux, macOS and Haiku, and for x86-64 on Windows.
+ # Elsewhere, LibJS runs JavaScript in its interpreter alone.
+-if (((LINUX AND NOT ANDROID) OR APPLE) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
++if (((LINUX AND NOT ANDROID) OR APPLE OR HAIKU) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+     set(js_jit_default ON)
+ elseif (WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+     set(js_jit_default ON)
+diff --git a/Meta/CMake/compile_options.cmake b/Meta/CMake/compile_options.cmake
+index 1ab98ef2..1f9988e9 100644
+--- a/Meta/CMake/compile_options.cmake
++++ b/Meta/CMake/compile_options.cmake
+@@ -287,7 +287,10 @@ if (NOT WIN32 AND NOT APPLE AND NOT ENABLE_FUZZERS)
+     else()
+         add_link_options(LINKER:-z,defs)
+         add_link_options(LINKER:--no-undefined)
+-        add_link_options(LINKER:--no-allow-shlib-undefined)
++        # NOTE: Haiku's own libraries name symbols that they leave to others.
++        if (NOT HAIKU)
++            add_link_options(LINKER:--no-allow-shlib-undefined)
++        endif()
+     endif()
+ endif()
+ 
+diff --git a/Meta/CMake/lgpl-libraries.txt b/Meta/CMake/lgpl-libraries.txt
+index 6973df13..68059435 100644
+--- a/Meta/CMake/lgpl-libraries.txt
++++ b/Meta/CMake/lgpl-libraries.txt
+@@ -3,6 +3,7 @@
+ ffmpeg
+ gettext-libintl
+ libdwarf
++libiconv
+ libidn2
+ libunistring
+ qtbase
+diff --git a/Meta/CMake/rust_crate.cmake b/Meta/CMake/rust_crate.cmake
+index a71ff570..96c1497d 100644
+--- a/Meta/CMake/rust_crate.cmake
++++ b/Meta/CMake/rust_crate.cmake
+@@ -103,7 +103,7 @@ function(import_rust_crate)
+     add_rust_crate_initializer(${ARG_CRATE_NAME})
+     target_link_libraries(${ARG_CRATE_NAME} INTERFACE $<TARGET_OBJECTS:${ARG_CRATE_NAME}_init>)
+ 
+-    if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
++    if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
+         # Otherwise ELF interposition binds the Rust symbols of every binary to the copy that was loaded first.
+         target_link_options(${ARG_CRATE_NAME} INTERFACE "LINKER:--version-script=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rust_crate_symbols.map")
+     endif()
+diff --git a/Meta/CMake/use_linker.cmake b/Meta/CMake/use_linker.cmake
+index 3513ea5f..373dfd8d 100644
+--- a/Meta/CMake/use_linker.cmake
++++ b/Meta/CMake/use_linker.cmake
+@@ -27,7 +27,8 @@ endif()
+ if (LAGOM_USE_LINKER)
+     # FIXME: Move to only setting CMAKE_LINKER_TYPE once we drop support for CMake < 3.29
+     # NOTE: CMAKE_LINKER_TYPE doesn't work on BSDs on CMake < 4.2
+-    if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.29 AND NOT BSD)
++    #       Nor does it on Haiku, which is known only by its vcpkg triplet here, before project().
++    if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.29 AND NOT BSD AND NOT VCPKG_TARGET_TRIPLET MATCHES "haiku")
+         string(TOUPPER ${LAGOM_USE_LINKER} linker_type)
+         set(CMAKE_LINKER_TYPE ${linker_type})
+     else()
+diff --git a/Meta/CMake/vcpkg/overlay-ports/angle/cmake-buildsystem/PlatformLinux.cmake b/Meta/CMake/vcpkg/overlay-ports/angle/cmake-buildsystem/PlatformLinux.cmake
+index 4a1f9ca3..ccbed8f2 100644
+--- a/Meta/CMake/vcpkg/overlay-ports/angle/cmake-buildsystem/PlatformLinux.cmake
++++ b/Meta/CMake/vcpkg/overlay-ports/angle/cmake-buildsystem/PlatformLinux.cmake
+@@ -1,4 +1,7 @@
+-list(APPEND ANGLE_DEFINITIONS ANGLE_PLATFORM_LINUX USE_SYSTEM_EGL)
++list(APPEND ANGLE_DEFINITIONS USE_SYSTEM_EGL)
++if (NOT HAIKU)
++    list(APPEND ANGLE_DEFINITIONS ANGLE_PLATFORM_LINUX)
++endif ()
+ include(linux.cmake)
+ 
+ if (USE_OPENGL)
+diff --git a/Meta/CMake/vcpkg/overlay-ports/angle/portfile.cmake b/Meta/CMake/vcpkg/overlay-ports/angle/portfile.cmake
+index 30015ac8..16257664 100644
+--- a/Meta/CMake/vcpkg/overlay-ports/angle/portfile.cmake
++++ b/Meta/CMake/vcpkg/overlay-ports/angle/portfile.cmake
+@@ -52,6 +52,7 @@ vcpkg_from_github(
+     PATCHES
+         001-fix-builder-error.patch
+         002-bsd-support.patch
++        003-haiku-support.patch
+ )
+ 
+ # Generate angle_commit.h
+diff --git a/Meta/CMake/vcpkg/overlay-ports/ffmpeg/portfile.cmake b/Meta/CMake/vcpkg/overlay-ports/ffmpeg/portfile.cmake
+index fbc27e87..371c4283 100644
+--- a/Meta/CMake/vcpkg/overlay-ports/ffmpeg/portfile.cmake
++++ b/Meta/CMake/vcpkg/overlay-ports/ffmpeg/portfile.cmake
+@@ -21,6 +21,14 @@ vcpkg_from_github(
+         0102-vulkan-av1-clear-unused-ref-frame-mvs.patch
+ )
+ 
++if(VCPKG_TARGET_IS_HAIKU)
++    # Haiku's loader tells how a library was built by a symbol that each one exports.
++    file(GLOB version_scripts "${SOURCE_PATH}/lib*/*.v")
++    foreach(version_script IN LISTS version_scripts)
++        vcpkg_replace_string("${version_script}" "global:" "global:\n        _gSharedObjectHaiku*;")
++    endforeach()
++endif()
++
+ if(SOURCE_PATH MATCHES " ")
+     message(FATAL_ERROR "Error: ffmpeg will not build with spaces in the path. Please use a directory with no spaces")
+ endif()
+diff --git a/Meta/CMake/vcpkg/overlay-ports/skia/portfile.cmake b/Meta/CMake/vcpkg/overlay-ports/skia/portfile.cmake
+index e0cc1a9e..87eae899 100644
+--- a/Meta/CMake/vcpkg/overlay-ports/skia/portfile.cmake
++++ b/Meta/CMake/vcpkg/overlay-ports/skia/portfile.cmake
+@@ -25,6 +25,7 @@ vcpkg_from_github(
+ 
+         015-dont-merge-dmsaa-and-texture-barrier-ops-tasks.patch
+         016-direct3d-plane-slice.patch
++        017-haiku.patch
+ )
+ 
+ # De-vendor
+@@ -131,7 +132,7 @@ elseif(VCPKG_TARGET_IS_WINDOWS)
+     if(VCPKG_LIBRARY_LINKAGE STREQUAL "dynamic")
+         string(APPEND OPTIONS " skia_enable_bentleyottmann=false")
+     endif()
+-elseif(VCPKG_TARGET_IS_LINUX OR VCPKG_TARGET_IS_BSD)
++elseif(VCPKG_TARGET_IS_LINUX OR VCPKG_TARGET_IS_BSD OR VCPKG_TARGET_IS_HAIKU)
+     string(APPEND OPTIONS " target_os=\"linux\"")
+ endif()
+ 
+@@ -141,7 +142,7 @@ else()
+     string(APPEND OPTIONS " is_component_build=false")
+ endif()
+ 
+-if (VCPKG_TARGET_IS_BSD AND NOT VCPKG_TARGET_IS_FREEBSD)
++if (VCPKG_TARGET_IS_HAIKU OR (VCPKG_TARGET_IS_BSD AND NOT VCPKG_TARGET_IS_FREEBSD))
+     string(APPEND OPTIONS " skia_vcpkg_has_lib_dl=false")
+ else()
+     string(APPEND OPTIONS " skia_vcpkg_has_lib_dl=true")
+diff --git a/Services/AudioServer/CMakeLists.txt b/Services/AudioServer/CMakeLists.txt
+index 89b3b381..f824cbce 100644
+--- a/Services/AudioServer/CMakeLists.txt
++++ b/Services/AudioServer/CMakeLists.txt
+@@ -56,6 +56,13 @@ elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
+     target_sources(audioserverservice PRIVATE PlaybackStreamWasapi.cpp)
+     target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1)
+     target_link_libraries(audioserverservice PRIVATE ole32 avrt winmm)
++elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "MEDIA_KIT")
++    target_sources(audioserverservice PRIVATE
++        PlaybackStreamMediaKit.cpp
++        RecordStreamMediaKit.cpp
++    )
++    target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1 AUDIOSERVER_CAPTURE_BACKEND=1 AUDIOSERVER_DEVICE_WATCH=1)
++    target_link_libraries(audioserverservice PRIVATE media be)
+ elseif (DEFINED LADYBIRD_AUDIO_BACKEND)
+     message(FATAL_ERROR "Please update ${CMAKE_CURRENT_LIST_FILE} for audio backend ${LADYBIRD_AUDIO_BACKEND}")
+ endif()
+diff --git a/Services/CameraServer/CMakeLists.txt b/Services/CameraServer/CMakeLists.txt
+index e78c6088..ad862375 100644
+--- a/Services/CameraServer/CMakeLists.txt
++++ b/Services/CameraServer/CMakeLists.txt
+@@ -45,6 +45,10 @@ if (APPLE)
+     set_source_files_properties(AVFoundationCameraBackend.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+     target_compile_definitions(cameraserverservice PRIVATE CAMERASERVER_PLATFORM_BACKEND=1)
+     target_link_libraries(cameraserverservice PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework Foundation")
++elseif (HAIKU)
++    target_sources(cameraserverservice PRIVATE MediaKitCameraBackend.cpp)
++    target_compile_definitions(cameraserverservice PRIVATE CAMERASERVER_PLATFORM_BACKEND=1)
++    target_link_libraries(cameraserverservice PRIVATE media be)
+ elseif (NOT WIN32)
+     if (LINUX AND NOT ANDROID)
+         pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+diff --git a/Services/Compositor/CMakeLists.txt b/Services/Compositor/CMakeLists.txt
+index 1f02f7b0..a9eb492d 100644
+--- a/Services/Compositor/CMakeLists.txt
++++ b/Services/Compositor/CMakeLists.txt
+@@ -64,7 +64,7 @@ target_link_libraries(Compositor PRIVATE compositorservice LibCore LibGfx LibMai
+ # OpenGL framework pulled in by Skia.
+ target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderClient LibIPC LibMediaCodecs LibCompositing compositor_core ${ANGLE_TARGETS} skia)
+ 
+-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
++if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
+     target_link_options(compositorservice INTERFACE LINKER:--allow-multiple-definition)
+ endif()
+ 
+diff --git a/Services/Compositor/OpenGLContext.cpp b/Services/Compositor/OpenGLContext.cpp
+index 7d9acb02..04c4e9da 100644
+--- a/Services/Compositor/OpenGLContext.cpp
++++ b/Services/Compositor/OpenGLContext.cpp
+@@ -334,7 +334,7 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
+         EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+ #    if defined(AK_OS_MACOS)
+         EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
+-#    elif defined(USE_VULKAN_DMABUF_IMAGES) || (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID))
++#    elif defined(USE_VULKAN_DMABUF_IMAGES) || (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)) || defined(AK_OS_HAIKU)
+         EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE,
+         EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
+         EGL_PLATFORM_SURFACELESS_MESA,
+diff --git a/Services/Compositor/OpenGLContext.h b/Services/Compositor/OpenGLContext.h
+index 1d11fb28..ec0cb5e9 100644
+--- a/Services/Compositor/OpenGLContext.h
++++ b/Services/Compositor/OpenGLContext.h
+@@ -20,7 +20,7 @@
+ 
+ class SkImage;
+ 
+-#if defined(AK_OS_MACOS) || (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)) || defined(AK_OS_WINDOWS) || defined(USE_VULKAN_DMABUF_IMAGES)
++#if defined(AK_OS_MACOS) || (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)) || defined(AK_OS_WINDOWS) || defined(AK_OS_HAIKU) || defined(USE_VULKAN_DMABUF_IMAGES)
+ #    define ENABLE_WEBGL
+ #endif
+ 
+diff --git a/Services/Hub/ConnectionFromUI.cpp b/Services/Hub/ConnectionFromUI.cpp
+index 00616eaf..5488899f 100644
+--- a/Services/Hub/ConnectionFromUI.cpp
++++ b/Services/Hub/ConnectionFromUI.cpp
+@@ -25,6 +25,7 @@
+ #include <LibWebView/ExtensionTabs.h>
+ #include <LibWebView/GamepadManager.h>
+ #include <LibWebView/PageTranslation.h>
++#include <LibWebView/PermissionManager.h>
+ #include <LibWebView/ProcessSnapshot.h>
+ #include <LibWebView/ReportSubmission.h>
+ #include <LibWebView/Settings.h>
+@@ -1154,6 +1155,26 @@ void ConnectionFromUI::update_settings(u64 change_id, ByteString changes_json)
+     Application::settings().replace_with_json(settings, WebView::Settings::PersistChange::Yes);
+ }
+ 
++void ConnectionFromUI::clear_browsing_data(bool cached_files, bool site_data, bool site_permissions, bool download_history)
++{
++    using Delete = WebView::Application::ClearBrowsingDataOptions::Delete;
++    auto chosen = [](bool is_chosen) { return is_chosen ? Delete::Yes : Delete::No; };
++
++    (void)Application::the().clear_browsing_data({
++        .delete_cached_files = chosen(cached_files),
++        .delete_download_history = chosen(download_history),
++        .delete_site_data = chosen(site_data),
++    });
++
++    if (site_permissions) {
++        auto& manager = *Application::default_session().permission_manager;
++        for (auto name : Web::Permissions::PERMISSION_NAMES) {
++            for (auto const& site : manager.site_decisions(name))
++                manager.set_decision(name, site.origin, {});
++        }
++    }
++}
++
+ void ConnectionFromUI::destroy_view(u64 view_id)
+ {
+     Application::the().destroy_view(view_id);
+diff --git a/Services/Hub/ConnectionFromUI.h b/Services/Hub/ConnectionFromUI.h
+index cffaffed..a0389313 100644
+--- a/Services/Hub/ConnectionFromUI.h
++++ b/Services/Hub/ConnectionFromUI.h
+@@ -187,6 +187,7 @@ private:
+     virtual void answer_clipboard_item(u64 request_id, Web::Clipboard::SystemClipboardItem item) override;
+     virtual void answer_download_path(u64 request_id, Optional<ByteString> path) override;
+     virtual void update_settings(u64 change_id, ByteString changes_json) override;
++    virtual void clear_browsing_data(bool cached_files, bool site_data, bool site_permissions, bool download_history) override;
+     virtual void set_private_force_dark_for_host(String host, Optional<bool> enabled) override;
+     virtual void view_answer(u64 view_id, u64 answer_id, bool answer) override;
+     virtual void view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome) override;
+diff --git a/Services/Hub/HubServer.ipc b/Services/Hub/HubServer.ipc
+index 159f1ad1..10abcf9f 100644
+--- a/Services/Hub/HubServer.ipc
++++ b/Services/Hub/HubServer.ipc
+@@ -299,6 +299,8 @@ endpoint HubServer
+     answer_clipboard_item(u64 request_id, Web::Clipboard::SystemClipboardItem item) =|
+     answer_download_path(u64 request_id, Optional<ByteString> path) =|
+     update_settings(u64 change_id, ByteString changes_json) =|
++    // Of the ordinary session, all that was ever kept of each kind asked for.
++    clear_browsing_data(bool cached_files, bool site_data, bool site_permissions, bool download_history) =|
+     set_private_force_dark_for_host(String host, Optional<bool> enabled) =|
+     view_answer(u64 view_id, u64 answer_id, bool answer) =|
+     view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome) =|
+diff --git a/Services/MediaServer/Rust/src/decoders/decoder_registrations.rs b/Services/MediaServer/Rust/src/decoders/decoder_registrations.rs
+index 8a85a52e..7eeb6bdc 100644
+--- a/Services/MediaServer/Rust/src/decoders/decoder_registrations.rs
++++ b/Services/MediaServer/Rust/src/decoders/decoder_registrations.rs
+@@ -8,7 +8,7 @@ use libmedia_rust::audio_decoder_registry::AudioDecoderRegistration;
+ #[cfg(target_os = "macos")]
+ use libmediadecoders_rust::audio_toolbox::audio_toolbox_audio_decoder::AudioToolboxAudioDecoder;
+ use libmediadecoders_rust::ffmpeg::ffmpeg_audio_decoder::FFmpegAudioDecoder;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "haiku"))]
+ use libmediadecoders_rust::ffmpeg::system_ffmpeg_decoders;
+ #[cfg(windows)]
+ use libmediadecoders_rust::windows_media_foundation::windows_media_foundation_audio_decoder::WindowsMediaFoundationAudioDecoder;
+@@ -29,7 +29,7 @@ pub fn audio_decoders() -> &'static [AudioDecoderRegistration] {
+             capabilities: FFmpegAudioDecoder::capabilities,
+             create: FFmpegAudioDecoder::try_create,
+         },
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "haiku"))]
+         AudioDecoderRegistration::Functions {
+             capabilities: system_ffmpeg_decoders::system_ffmpeg_audio_decoder_capabilities,
+             create: system_ffmpeg_decoders::create_system_ffmpeg_audio_decoder,
+diff --git a/Services/MediaServer/main.cpp b/Services/MediaServer/main.cpp
+index 2da94d98..87f73b25 100644
+--- a/Services/MediaServer/main.cpp
++++ b/Services/MediaServer/main.cpp
+@@ -19,7 +19,7 @@
+ #include <LibPlatformFeatures/ProcessFeatures.h>
+ #include <MediaServer/Sandbox.h>
+ 
+-#if defined(AK_OS_LINUX)
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+ #    include <LibMediaCodecs/FFmpeg/SystemFFmpeg.h>
+ #endif
+ 
+@@ -82,7 +82,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+     // FFmpeg's libraries load before the sandbox would keep them from reading their files, and the system library's
+     // dependencies make syscalls the sandbox will not allow.
+     TRY(Media::FFmpeg::load_bundled_ffmpeg());
+-#if defined(AK_OS_LINUX)
++#if defined(AK_OS_LINUX) || defined(AK_OS_HAIKU)
+     Media::FFmpeg::SystemFFmpeg::load();
+ #endif
+ 
+diff --git a/Services/RequestServer/Rust/src/dns.rs b/Services/RequestServer/Rust/src/dns.rs
+index 0901ab35..4d5447d8 100644
+--- a/Services/RequestServer/Rust/src/dns.rs
++++ b/Services/RequestServer/Rust/src/dns.rs
+@@ -272,7 +272,11 @@ mod system_resolver {
+     pub const AF_INET: i32 = libc::AF_INET;
+     pub const AF_INET6: i32 = libc::AF_INET6;
+     pub const SOCK_STREAM: i32 = libc::SOCK_STREAM;
++    #[cfg(not(target_os = "haiku"))]
+     pub const AI_CANONNAME: i32 = libc::AI_CANONNAME;
++    // The libc crate leaves it out for Haiku, whose <netdb.h> has it.
++    #[cfg(target_os = "haiku")]
++    pub const AI_CANONNAME: i32 = 0x2;
+ 
+     pub fn error_string(status: i32) -> String {
+         // SAFETY: The system returns a string that lives as long as the process for any status.
+diff --git a/Services/RequestServer/Rust/src/socket.rs b/Services/RequestServer/Rust/src/socket.rs
+index d6591052..de31879e 100644
+--- a/Services/RequestServer/Rust/src/socket.rs
++++ b/Services/RequestServer/Rust/src/socket.rs
+@@ -152,23 +152,24 @@ pub fn is_ready(socket: &Socket, interest: Interest) -> bool {
+ 
+ /// A non-blocking socket whose readiness the thread's runtime reports.
+ pub struct WatchedSocket {
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(target_os = "haiku")))]
+     socket: tokio::io::unix::AsyncFd<Socket>,
+     // NB: This is the runtime's only way to watch a socket on Windows, whatever kind of socket it is. Nothing is read
+-    //     or written through the stream itself.
+-    #[cfg(windows)]
++    //     or written through the stream itself. On Haiku the runtime polls, and reports a readiness only once until an
++    //     operation would block, which AsyncFd never tells it.
++    #[cfg(any(windows, target_os = "haiku"))]
+     socket: tokio::net::TcpStream,
+ }
+ 
+ impl WatchedSocket {
+     /// Starts watching a socket, which must happen inside the runtime.
+     pub fn new(socket: Socket, interest: Interest) -> io::Result<Self> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         // SAFETY: This owns the socket that it registers, and so keeps it open for as long as it is registered.
+         return Ok(Self {
+             socket: unsafe { tokio::io::unix::AsyncFd::register_with_interest(socket, interest) }?,
+         });
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_os = "haiku"))]
+         {
+             // NB: On Windows the runtime always watches a socket for everything.
+             let _ = interest;
+@@ -179,16 +180,16 @@ impl WatchedSocket {
+     }
+ 
+     pub fn socket(&self) -> SockRef<'_> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         return SockRef::from(self.socket.get_ref());
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_os = "haiku"))]
+         SockRef::from(&self.socket)
+     }
+ 
+     /// Waits until the runtime considers the socket ready for any of `interest`. It keeps considering it ready until
+     /// the returned readiness is cleared, which the caller must do once it finds that the socket would block.
+     pub async fn ready(&self, interest: Interest) -> io::Result<Readiness<'_>> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         {
+             let guard = self.socket.ready(interest).await?;
+             Ok(Readiness {
+@@ -196,7 +197,7 @@ impl WatchedSocket {
+                 guard,
+             })
+         }
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_os = "haiku"))]
+         Ok(Readiness {
+             ready: self.socket.ready(interest).await?,
+             socket: &self.socket,
+@@ -220,9 +221,9 @@ impl WatchedSocket {
+ /// What a watched socket was found to be ready for.
+ pub struct Readiness<'a> {
+     ready: Ready,
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(target_os = "haiku")))]
+     guard: tokio::io::unix::AsyncFdReadyGuard<'a, Socket>,
+-    #[cfg(windows)]
++    #[cfg(any(windows, target_os = "haiku"))]
+     socket: &'a tokio::net::TcpStream,
+ }
+ 
+@@ -233,12 +234,12 @@ impl Readiness<'_> {
+ 
+     /// Tells the runtime that the socket would block now, so that it waits for the next readiness event.
+     pub fn clear(self) {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         {
+             let mut guard = self.guard;
+             guard.clear_ready();
+         }
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_os = "haiku"))]
+         {
+             // NB: The runtime only clears readiness when it sees an operation on the socket fail with WouldBlock, so
+             //     one is faked for it.
+diff --git a/Services/RequestServer/main.cpp b/Services/RequestServer/main.cpp
+index 70aac6bd..c0b6e0a7 100644
+--- a/Services/RequestServer/main.cpp
++++ b/Services/RequestServer/main.cpp
+@@ -196,6 +196,9 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+         if (auto bundle = RequestServer::find_system_certificate_bundle(); bundle.has_value())
+             certificates.append(bundle.release_value());
+     }
++#elif defined(AK_OS_HAIKU)
++    if (certificates.is_empty())
++        certificates.append("/boot/system/data/ssl/CARootCertificates.pem"sv);
+ #endif
+ 
+     SandboxContext sandbox_context { mach_server_name, certificates, disable_sandbox };
+diff --git a/Services/VideoDecoderServer/main.cpp b/Services/VideoDecoderServer/main.cpp
+index 4d37df1d..5eb86033 100644
+--- a/Services/VideoDecoderServer/main.cpp
++++ b/Services/VideoDecoderServer/main.cpp
+@@ -24,7 +24,7 @@
+ #include <LibPlatformFeatures/ProcessFeatures.h>
+ #include <VideoDecoderServer/Sandbox.h>
+ 
+-#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
++#if (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)) || defined(AK_OS_HAIKU)
+ #    include <LibMediaCodecs/FFmpeg/SystemFFmpeg.h>
+ #endif
+ 
+@@ -108,7 +108,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+     // FFmpeg's libraries load before the sandbox would keep them from reading their files. H.264 and HEVC decode through
+     // the system library, whose dependencies also make syscalls the sandbox will not allow.
+     TRY(Media::FFmpeg::load_bundled_ffmpeg());
+-#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
++#if (defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)) || defined(AK_OS_HAIKU)
+     Media::FFmpeg::SystemFFmpeg::load();
+ #endif
+ 
+diff --git a/Tests/LibMedia/CMakeLists.txt b/Tests/LibMedia/CMakeLists.txt
+index 7e52b9ae..16adb3a4 100644
+--- a/Tests/LibMedia/CMakeLists.txt
++++ b/Tests/LibMedia/CMakeLists.txt
+@@ -28,7 +28,7 @@ endif()
+ 
+ target_link_libraries(TestLibMedia PRIVATE LibAudio LibFileSystem LibGfx LibIPC LibMedia LibMediaCodecs LibThreading)
+ # The header of FFmpegChannelLayout includes FFmpeg's headers.
+-if (LINUX AND NOT ANDROID)
++if ((LINUX AND NOT ANDROID) OR HAIKU)
+     ladybird_use_bundled_ffmpeg_headers(TestLibMedia)
+ else()
+     target_link_libraries(TestLibMedia PRIVATE PkgConfig::AVCODEC PkgConfig::AVUTIL)
+diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
+index c44818c7..e624cbca 100644
+--- a/UI/CMakeLists.txt
++++ b/UI/CMakeLists.txt
+@@ -1,5 +1,20 @@
+ include(cmake/ResourceFiles.cmake)
+ 
++if (HAIKU)
++    # The interface is a program of its own, built elsewhere, which talks to the Hub. What it needs is put in place here:
++    # the helper processes next to each other, and the resources.
++    set_target_properties(${ladybird_helper_processes} PROPERTIES
++        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${IN_BUILD_PREFIX}${CMAKE_INSTALL_LIBEXECDIR}")
++    add_custom_target(engine ALL)
++    add_dependencies(engine ${ladybird_helper_processes} WebDriver)
++    copy_resources_to_build("${CMAKE_BINARY_DIR}/${IN_BUILD_PREFIX}${CMAKE_INSTALL_DATADIR}/Lagom" engine)
++    set(HAIKU_INTERFACE_BRIDGE "" CACHE PATH "What the interface reaches the Hub through, built with it")
++    if (HAIKU_INTERFACE_BRIDGE)
++        add_subdirectory("${HAIKU_INTERFACE_BRIDGE}" bridge)
++    endif()
++    return()
++endif()
++
+ if (APPLE)
+     ladybird_generate_entitlements(ladybird LADYBIRD_ENTITLEMENTS_FILE
+         ENTITLEMENTS
+diff --git a/vcpkg.json b/vcpkg.json
+index aea6a02e..2a881d56 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -10,7 +10,7 @@
+     },
+     {
+       "name": "angle",
+-      "platform": "linux | windows | android | bsd"
++      "platform": "linux | windows | android | bsd | haiku"
+     },
+     "brotli",
+     {
+@@ -62,11 +62,11 @@
+     },
+     {
+       "name": "fontconfig",
+-      "platform": "linux | bsd | osx"
++      "platform": "linux | bsd | osx | haiku"
+     },
+     {
+       "name": "harfbuzz",
+-      "platform": "linux | bsd | windows",
++      "platform": "linux | bsd | windows | haiku",
+       "features": [
+         "freetype",
+         "icu"
+@@ -95,7 +95,7 @@
+     "libpsl",
+     {
+       "name": "libedit",
+-      "platform": "!windows & !android"
++      "platform": "!windows & !android & !haiku"
+     },
+     {
+       "name": "libwebp",
+@@ -189,6 +189,7 @@
+     },
+     {
+       "name": "sdl3",
++      "platform": "!haiku",
+       "default-features": false
+     },
+     "simdjson",
+@@ -227,6 +228,17 @@
+         "vulkan"
+       ]
+     },
++    {
++      "name": "skia",
++      "platform": "haiku",
++      "default-features": false,
++      "features": [
++        "freetype",
++        "fontconfig",
++        "harfbuzz",
++        "icu"
++      ]
++    },
+     {
+       "name": "skia",
+       "platform": "android",

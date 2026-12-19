@@ -1,0 +1,30 @@
+open Guitype
+module R = Reactive
+
+type t = { text : string; default : string; answer : string option -> unit }
+
+let window { text; default; answer } =
+  let typed, set_typed = R.create_signal default in
+  let cancel () = answer None in
+  let field =
+    <Text_field text=(R.get typed) on_change=(fun text -> R.set set_typed text)
+    />
+  in
+  <Window
+    title="Question"
+    resizable=false
+    shortcuts=[ (Key.Escape, cancel) ]
+    on_close=cancel>
+    <Column>
+      <Paragraph>text</Paragraph>
+      field
+      <Row>
+        <Glue />
+        <Button on_click=cancel>"Cancel"</Button>
+        <Button default=true on_click=(fun () -> answer (Some (R.get typed)))>
+          "OK"
+        </Button>
+      </Row>
+    </Column>
+  </Window>;
+  View.focus field

@@ -1,0 +1,22 @@
+# What the engine is built in: Ubuntu 24.04, pinned as sente-os/packages pins
+# it, with the compilers Ladybird names: its clang, its Rust, a CMake it takes.
+FROM docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN apt-get update -qq && apt-get install -y -qq ca-certificates > /dev/null \
+	&& sed -i -E 's|^URIs: .*|URIs: https://snapshot.ubuntu.com/ubuntu/20261216T000000Z|' \
+		/etc/apt/sources.list.d/ubuntu.sources \
+	&& apt-get update -qq && apt-get install -y -qq \
+	autoconf autoconf-archive automake bison build-essential curl file flex git \
+	gperf libtool nasm ninja-build patch patchelf pkg-config python3 \
+	python3-venv tar unzip xz-utils zip zstd > /dev/null
+RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
+	&& echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" > /etc/apt/sources.list.d/llvm.list \
+	&& apt-get update -qq && apt-get install -y -qq clang-22 lld-22 llvm-22 > /dev/null \
+	&& rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-$(uname -m).tar.gz" \
+	| tar -xz -C /usr/local --strip-components 1
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --no-modify-path --profile minimal \
+	--default-toolchain 1.98.0 -c rust-src
+ENV PATH=/opt/cargo/bin:/usr/lib/llvm-22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The engine's build runs brotli itself, so one for this machine.
+RUN apt-get update -qq && apt-get install -y -qq brotli > /dev/null && rm -rf /var/lib/apt/lists/*

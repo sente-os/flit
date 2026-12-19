@@ -1,0 +1,13 @@
+(executable
+ (name flit)
+ (libraries
+  guitype
+  guitype.haiku
+  flit_screens
+  engine
+  store
+  eio
+  eio_main
+  logs
+  ptime.clock.os
+  unix))

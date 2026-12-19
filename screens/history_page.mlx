@@ -1,0 +1,160 @@
+(* The pages visited, under the days they were visited on. *)
+
+open Guitype
+module R = Reactive
+module History = Store.History
+
+let row = Own_page.tall
+
+let site address =
+  match String.split_on_char '/' address with
+  | _ :: "" :: host :: _ -> host
+  | _ -> address
+
+let day_of at = Unix.localtime (Ptime.to_float_s at)
+
+let same_day (a : Unix.tm) (b : Unix.tm) =
+  a.tm_year = b.tm_year && a.tm_yday = b.tm_yday
+
+let heading ~now at =
+  let yesterday =
+    Option.value (Ptime.sub_span now (Ptime.Span.v (1, 0L))) ~default:now
+  in
+  let day = day_of at in
+  if same_day day (day_of now) then "Today, " ^ Locale.date at
+  else if same_day day (day_of yesterday) then "Yesterday, " ^ Locale.date at
+  else Locale.date at
+
+(* The visits by the day they were made on, under its name. *)
+let days ~now visits =
+  let add days (visit : History.page) =
+    let name = heading ~now visit.at in
+    match days with
+    | (last, visits) :: earlier when String.equal last name ->
+        (last, visit :: visits) :: earlier
+    | days -> (name, [ visit ]) :: days
+  in
+  List.rev_map
+    (fun (name, visits) -> (name, Array.of_list (List.rev visits)))
+    (List.fold_left add [] visits)
+
+let muted : Drawing.color = Mixed (Document, Document_text, 0.6)
+
+let draw ~icon ~hovered visits (size : Drawing.size) =
+  let em = size.em in
+  let tall = row *. em in
+  let seen = size.seen () in
+  let first = Int.max 0 (Float.to_int (seen.top /. tall)) in
+  let last =
+    Int.min (Array.length visits - 1) (Float.to_int (seen.bottom /. tall))
+  in
+  let left = Look.edge *. em in
+  let right = size.width -. (Look.edge *. em) in
+  let line i =
+    let top = Float.of_int i *. tall in
+    let middle = top +. (tall /. 2.) in
+    let ({ at; address; title; _ } : History.page) = visits.(i) in
+    let site = site address in
+    let frame : Drawing.rect =
+      { left = 0.; top; right = size.width; bottom = top +. tall }
+    in
+    let lit = match hovered with Some (over, _) -> over = i | None -> false in
+    let side = 4. /. 3. *. em in
+    let text = left +. (7.25 *. em) in
+    let room = Float.max 0. (right -. text) in
+    let at_the_side = Float.min (14. *. em) (room /. 3.) in
+    (if lit then
+       [
+         Drawing.fill (Mixed (Document, Selected, 0.4)) (Drawing.rounded frame);
+       ]
+     else [])
+    @ [
+        Drawing.text muted ~size:em { x = left; y = middle } (Locale.time at);
+        Drawing.text Document_text ~size:em
+          ~within:(room -. at_the_side -. em)
+          { x = text; y = middle }
+          (if String.equal title "" then address else title);
+        Drawing.text ~align:Right muted ~size:em ~within:at_the_side
+          { x = right; y = middle } site;
+        Drawing.area frame (i, address);
+      ]
+    @
+    let x = text -. side -. (0.6 *. em) in
+    let place : Drawing.rect =
+      {
+        left = x;
+        top = middle -. (side /. 2.);
+        right = x +. side;
+        bottom = middle +. (side /. 2.);
+      }
+    in
+    Option.fold (icon site) ~none:(Tab_bar.globe place) ~some:(fun file ->
+        [ Drawing.icon (Picture file) place ])
+  in
+  List.concat
+    (List.init (Int.max 0 (last - first + 1)) (fun i -> line (first + i)))
+
+let day ~icon ~on_open day =
+  let hovered, set_hovered = R.create_signal None in
+  let visits () = snd (R.get day) in
+  let list =
+    Canvas.make ~width:(R.Const 20.)
+      ~height:
+        (R.Derived
+           (fun () ->
+             let count = Array.length (visits ()) in
+             fun (_ : Drawing.size) -> row *. Float.of_int count))
+      ~draw:
+        (R.Derived (fun () -> draw ~icon ~hovered:(R.get hovered) (visits ())))
+      ~on_press:(fun (_, address) -> on_open address)
+      ~on_hover:(R.set set_hovered) ()
+  in
+  Own_page.section
+    (fst (R.untrack (fun () -> R.get day)))
+    (Own_page.card [ list ])
+
+let make ~now ~visits ~icon ~on_open ~on_forget () =
+  let typed, set_typed = R.create_signal "" in
+  let days =
+    R.create_memo (fun () ->
+        days ~now:(now ()) (History.matching (R.get typed) (R.get visits)))
+  in
+  let forget () =
+    if
+      Dialog.alert ~kind:Warning ~text:"Forget every page you have visited?"
+        ~buttons:[ ("Cancel", false); ("Clear history", true) ]
+        ()
+    then on_forget ()
+  in
+  let empty () =
+    Own_page.card
+      [
+        Own_page.muted
+          (R.Const
+             (if List.is_empty (R.get visits) then
+                "The pages you visit are listed here."
+              else
+                "No page you visited has these words in its title or address."));
+      ]
+  in
+  Own_page.make ~title:"History"
+    ~tools:
+      [
+        <Frame width=(Exactly 18.) valign=Middle>
+          <Search_field
+            hint="Search history"
+            text=(R.get typed)
+            on_change=(fun text -> R.set set_typed text)
+          />
+        </Frame>;
+        Own_page.control
+          <Button enabled=(not (List.is_empty (R.get visits))) on_click=forget>
+            "Clear history…"
+          </Button>;
+      ]
+    [
+      <Show when_=(List.is_empty (R.get days))>empty</Show>;
+      <For spacing=(Ems 1.5) key=fst each=(R.get days)>
+        (fun it -> day ~icon ~on_open it)
+      </For>;
+    ]

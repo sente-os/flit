@@ -1,0 +1,28 @@
+// What Tracker, Deskbar and Spotty read of Flit: its signature, the one
+// bin/flit.mlx starts with, and its version.
+
+resource app_signature "application/x-vnd.sente-flit";
+
+resource app_flags B_SINGLE_LAUNCH;
+
+// What Tracker offers Flit for, and Settings makes it the opener of.
+resource file_types message {
+	"types" = "text/html",
+	"types" = "application/xhtml+xml",
+	"types" = "image/svg+xml",
+	"types" = "application/x-vnd.Be-bookmark",
+	"types" = "application/x-vnd.sente-visited-page",
+	"types" = "application/x-vnd.Be.URL.file",
+	"types" = "application/x-vnd.Be.URL.http",
+	"types" = "application/x-vnd.Be.URL.https"
+};
+
+resource app_version {
+	major  = 0,
+	middle = 1,
+	minor  = 0,
+	variety = B_APPV_DEVELOPMENT,
+	internal = 0,
+	short_info = "Flit",
+	long_info = "A web browser."
+};

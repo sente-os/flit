@@ -1,0 +1,56 @@
+(* The program: the browser, on this computer. *)
+
+open Guitype
+
+let signature = "application/x-vnd.sente-flit"
+let warn why = Logs.warn (fun m -> m "%s" why)
+
+let notify ~id ~title ~opens text =
+  match Notification.show ~id ~title ?opens text with
+  | Ok () -> ()
+  | Error error -> warn (Notification.error_to_string error)
+
+(* Only a program that runs may install one. *)
+let install_file_type () =
+  match Store.History.install ~app:signature with
+  | Ok () -> ()
+  | Error why ->
+      warn ("history has no file type: " ^ Guitype_haiku.error_to_string why)
+
+let () =
+  Log.setup ();
+  let folder =
+    Option.value (Sys.getenv_opt "FLIT_ENGINE") ~default:"/boot/system/lib/flit"
+  and settings = Files.folder Settings
+  and cache = Files.folder Cache in
+  Eio_main.run @@ fun env ->
+  let engine = Engine.create () in
+  let run heard =
+    Engine.run engine env#process_mgr ~environment:(Unix.environment ()) ~folder
+      ~arguments:
+        [
+          "--force-cpu-painting";
+          "--disable-sandbox";
+          "--profile-path="
+          ^ List.fold_left Filename.concat settings [ "Flit"; "profile" ];
+        ]
+      ~log:Eio.Path.(env#fs / cache / "Flit" / "engine.log")
+      heard
+  in
+  App.main ~id:signature
+    ~about:
+      {
+        name = "Flit";
+        version = "0.1.0";
+        description =
+          "A web browser. Based on the Ladybird browser's engine, copyright \
+           the Ladybird contributors, under the BSD 2-Clause licence.";
+        maker = "Sente";
+        since = 2026;
+      } (fun () ->
+      install_file_type ();
+      Flit_screens.Browser.make ~app:signature
+        ~engine:{ send = Engine.send engine; run }
+        ~notify ~now:Ptime_clock.now
+        ~icons:(Filename.concat folder "icons")
+        ~settings ~cache ())

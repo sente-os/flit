@@ -1,0 +1,15 @@
+[package]
+name = "nix"
+version = "0.26.4"
+edition = "2024"
+publish = false
+description = "What webrtc-util uses of the nix crate, which does not build for Haiku"
+
+[features]
+default = []
+
+[dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

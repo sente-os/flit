@@ -1,0 +1,364 @@
+(* What the person chose of Flit, kept in a file, and the window to choose it
+   in. *)
+
+open Guitype
+module Haiku = Guitype_haiku
+module R = Reactive
+module Protocol = Engine.Protocol
+
+type start = Empty_tab | Last_tabs
+
+type t = {
+  engine : string;  (** what is asked what is typed and is no address *)
+  start : start;
+  folder : string option;  (** where downloads go, if nobody is asked *)
+  zoom : int;
+  colours : Protocol.colours;
+  autoplay : Protocol.autoplay;
+  refused : Protocol.permission list;  (** what no site may ask for *)
+  adverts : bool;  (** whether they are blocked *)
+  history : bool;  (** whether the pages visited are kept *)
+  signal : bool;  (** whether sites are told not to sell what they learn *)
+}
+
+let standard =
+  {
+    engine = "DuckDuckGo";
+    start = Empty_tab;
+    folder = None;
+    zoom = 100;
+    colours = Light;
+    autoplay = Quiet;
+    refused = [];
+    adverts = false;
+    history = true;
+    signal = false;
+  }
+
+(* By the names that Ladybird's LibWebView/SearchEngine.cpp has them under. *)
+let engines =
+  [
+    "Bing"; "Brave"; "DuckDuckGo"; "Ecosia"; "Google"; "Kagi"; "Mojeek"; "Qwant";
+  ]
+
+let zooms = [ 75; 90; 100; 110; 125; 150; 175; 200 ]
+
+(* Not a person's whereabouts: Haiku has no way to tell them, so the engine
+   refuses them to every site. *)
+let permissions =
+  [
+    (Protocol.Camera, "Camera");
+    (Microphone, "Microphone");
+    (Notifications, "Notifications");
+  ]
+
+let starts =
+  [ ("An empty tab", Empty_tab); ("The tabs of last time", Last_tabs) ]
+
+let colours = [ ("Light", Protocol.Light); ("Dark", Dark) ]
+
+let autoplays =
+  [
+    ("With sound", Protocol.Aloud);
+    ("Without sound", Quiet);
+    ("Only when clicked", Still);
+  ]
+
+(* A choice is kept as the text it is shown with. *)
+let kept choices same value =
+  Option.fold ~none:""
+    ~some:(fun (text, _) -> text)
+    (List.find_opt (fun (_, other) -> same value other) choices)
+
+let same_start a b =
+  match (a, b) with
+  | Empty_tab, Empty_tab | Last_tabs, Last_tabs -> true
+  | (Empty_tab | Last_tabs), _ -> false
+
+let same_colours (a : Protocol.colours) (b : Protocol.colours) =
+  match (a, b) with
+  | Light, Light | Dark, Dark -> true
+  | (Light | Dark), _ -> false
+
+let same_autoplay (a : Protocol.autoplay) (b : Protocol.autoplay) =
+  match (a, b) with
+  | Aloud, Aloud | Quiet, Quiet | Still, Still -> true
+  | (Aloud | Quiet | Still), _ -> false
+
+let is (a : Protocol.permission) (b : Protocol.permission) =
+  match (a, b) with
+  | Camera, Camera
+  | Microphone, Microphone
+  | Geolocation, Geolocation
+  | Notifications, Notifications ->
+      true
+  | (Camera | Microphone | Geolocation | Notifications), _ -> false
+
+let read path =
+  match Haiku.Message.read path with
+  | Error _ -> standard
+  | Ok message ->
+      let text name =
+        match Haiku.Message.find name message with
+        | [ String text ] -> Some text
+        | _ -> None
+      in
+      let on name default =
+        match Haiku.Message.find name message with
+        | [ Bool on ] -> on
+        | _ -> default
+      in
+      let choice name choices default =
+        Option.value ~default
+          (Option.bind (text name) (fun text -> List.assoc_opt text choices))
+      in
+      {
+        engine =
+          (match text "search engine" with
+          | Some engine when List.exists (String.equal engine) engines -> engine
+          | Some _ | None -> standard.engine);
+        start = choice "start with" starts standard.start;
+        folder = text "downloads";
+        zoom =
+          (match Haiku.Message.find "zoom" message with
+          | [ Int32 zoom ] when List.mem (Int32.to_int zoom) zooms ->
+              Int32.to_int zoom
+          | _ -> standard.zoom);
+        colours = choice "colours" colours standard.colours;
+        autoplay = choice "autoplay" autoplays standard.autoplay;
+        refused =
+          List.filter_map
+            (fun (permission, name) ->
+              if on name true then None else Some permission)
+            permissions;
+        adverts = on "block adverts" standard.adverts;
+        history = on "keep history" standard.history;
+        signal = on "do not sell" standard.signal;
+      }
+
+let write path t =
+  let message =
+    [
+      ("search engine", Haiku.Message.String t.engine);
+      ("start with", String (kept starts same_start t.start));
+      ("zoom", Int32 (Int32.of_int t.zoom));
+      ("colours", String (kept colours same_colours t.colours));
+      ("autoplay", String (kept autoplays same_autoplay t.autoplay));
+      ("block adverts", Bool t.adverts);
+      ("keep history", Bool t.history);
+      ("do not sell", Bool t.signal);
+    ]
+    @ List.map
+        (fun (permission, name) ->
+          ( name,
+            Haiku.Message.Bool (not (List.exists (is permission) t.refused)) ))
+        permissions
+    @ Option.fold t.folder ~none:[] ~some:(fun folder ->
+        [ ("downloads", Haiku.Message.String folder) ])
+  in
+  match Haiku.Message.write path message with
+  | Ok () -> ()
+  | Error error ->
+      Logs.warn (fun m ->
+          m "the settings were not kept: %s" (Haiku.error_to_string error))
+
+(* What the engine is to be told of them. *)
+let commands t : Protocol.command list =
+  Search_with t.engine :: Set (Standard_zoom t.zoom) :: Set (Colours t.colours)
+  :: Set (Autoplay t.autoplay) :: Set (Block_adverts t.adverts)
+  :: Set (Do_not_sell t.signal)
+  :: List.map
+       (fun (permission, _) ->
+         Protocol.Set
+           (May_ask (permission, not (List.exists (is permission) t.refused))))
+       permissions
+
+type cleared = Visits | By_sites | Answers
+
+(* What can be cleared, what it is called, and what is lost with it. *)
+let clears =
+  [
+    (Visits, "Pages visited and the list of downloads", "Files you saved stay.");
+    ( By_sites,
+      "Cookies, sign-ins and copies of pages",
+      "Every site will ask you to sign in again." );
+    (Answers, "What sites were allowed to use", "Sites will have to ask again.");
+  ]
+
+let clear ~on_clear (what, name, loss) =
+  App.fork (fun () ->
+      if
+        Dialog.alert ~kind:Warning
+          ~text:
+            (Printf.sprintf
+               "%s: clear all of it since Flit was first used? %s This cannot \
+                be undone."
+               name loss)
+          ~buttons:[ ("Cancel", false); ("Clear", true) ]
+          ()
+      then on_clear what)
+
+(* What a browser opens: the web's addresses and its pages. A bookmark goes to
+   whatever opens its address, by Haiku's own urlwrapper. *)
+let opens =
+  [
+    "application/x-vnd.Be.URL.http";
+    "application/x-vnd.Be.URL.https";
+    "text/html";
+    "application/xhtml+xml";
+  ]
+
+(* Haiku takes signatures whatever their case. *)
+let is_opener app file_type =
+  match Haiku.File_type.opener file_type with
+  | Some opener ->
+      String.equal (String.lowercase_ascii opener) (String.lowercase_ascii app)
+  | None -> false
+
+(* Alike in every row, whatever a menu offers. *)
+let menu_width : Frame.length = Exactly 14.
+
+let make ~app ~now ~change ~on_clear () =
+  let opens_links, set_opens_links =
+    R.create_signal (List.for_all (is_opener app) opens)
+  in
+  let open_links () =
+    List.iter
+      (fun file_type ->
+        match Haiku.File_type.set_opener file_type ~app with
+        | Ok () -> ()
+        | Error why ->
+            Logs.warn (fun m ->
+                m "another program still opens %s: %s" file_type
+                  (Haiku.error_to_string why)))
+      opens;
+    R.set set_opens_links (List.for_all (is_opener app) opens)
+  in
+  let choose_folder () =
+    App.fork (fun () ->
+        Option.iter
+          (fun folder -> change { (R.get now) with folder = Some folder })
+          (Dialog.choose_folder ~title:"Save downloads in" ()))
+  in
+  (* The folder chosen is a choice of its own, beside choosing one. *)
+  let places () =
+    let folder = (R.get now).folder in
+    ("Ask each time", `Ask)
+    :: Option.fold folder ~none:[] ~some:(fun folder ->
+        [ (Filename.basename folder, `Here) ])
+    @ [ ("Choose a folder…", `Choose) ]
+  in
+  let menu choices chosen on_choose =
+    <Frame width=menu_width>(Choice.make ~choices ~chosen ~on_choose ())</Frame>
+  in
+  let set change_ value = change (change_ (R.get now) value) in
+  let may_ask (permission, name) =
+    let refused () = List.exists (is permission) (R.get now).refused in
+    Own_page.row ~name ~hint:(R.Const "Sites may ask for it.")
+      <Checkbox
+        checked=(not (refused ()))
+        on_toggle=(set (fun now may ->
+                       let others =
+                         List.filter
+                           (fun other -> not (is permission other))
+                           now.refused
+                       in
+                       {
+                         now with
+                         refused =
+                           (if may then others else permission :: others);
+                       }))
+      />
+  in
+  let section name rows = Own_page.section name (Own_page.card rows) in
+  let general =
+    section "General"
+      [
+        Own_page.row ~name:"Search engine"
+          (menu
+             (R.Const (List.map (fun engine -> (engine, engine)) engines))
+             (R.Derived (fun () -> String.equal (R.get now).engine))
+             (set (fun now engine -> { now with engine })));
+        Own_page.row ~name:"Start with"
+          (menu (R.Const starts)
+             (R.Derived (fun () -> same_start (R.get now).start))
+             (set (fun now start -> { now with start })));
+        Own_page.row ~name:"Save downloads"
+          (menu (R.Derived places)
+             (R.Derived
+                (fun () ->
+                  let has = Option.is_some (R.get now).folder in
+                  function `Ask -> not has | `Here -> has | `Choose -> false))
+             (function
+               | `Ask -> change { (R.get now) with folder = None }
+               | `Here -> ()
+               | `Choose -> choose_folder ()));
+        Own_page.row ~name:"Links in other apps"
+          ~hint:
+            (R.Derived
+               (fun () ->
+                 if R.get opens_links then "Flit opens them."
+                 else "Another program opens them."))
+          (Own_page.control
+             <Button enabled=(not (R.get opens_links)) on_click=open_links>
+               "Open in Flit"
+             </Button>);
+      ]
+  in
+  let websites =
+    section "Websites"
+      [
+        Own_page.row ~name:"Zoom"
+          (menu
+             (R.Const
+                (List.map
+                   (fun zoom -> (Printf.sprintf "%d%%" zoom, zoom))
+                   zooms))
+             (R.Derived (fun () -> Int.equal (R.get now).zoom))
+             (set (fun now zoom -> { now with zoom })));
+        Own_page.row ~name:"Colours"
+          ~hint:(R.Const "Which of its designs a website is asked for.")
+          (menu (R.Const colours)
+             (R.Derived (fun () -> same_colours (R.get now).colours))
+             (set (fun now colours -> { now with colours })));
+        Own_page.row ~name:"Videos that start by themselves"
+          (menu (R.Const autoplays)
+             (R.Derived (fun () -> same_autoplay (R.get now).autoplay))
+             (set (fun now autoplay -> { now with autoplay })));
+        Own_page.row ~name:"Block adverts and trackers"
+          <Checkbox
+            checked=(R.get now).adverts
+            on_toggle=(set (fun now adverts -> { now with adverts }))
+          />;
+      ]
+  in
+  let privacy =
+    section "Privacy"
+      (List.map may_ask permissions
+      @ [
+          Own_page.row ~name:"Do not sell or share my data"
+            ~hint:(R.Const "Every website is asked not to.")
+            <Checkbox
+              checked=(R.get now).signal
+              on_toggle=(set (fun now signal -> { now with signal }))
+            />;
+        ])
+  in
+  let visits =
+    section "History"
+      (Own_page.row ~name:"Remember the pages I visit"
+         ~hint:(R.Const "Each is a file that Tracker and Spotty find.")
+         <Checkbox
+           checked=(R.get now).history
+           on_toggle=(set (fun (now : t) history -> { now with history }))
+         />
+      :: List.map
+           (fun ((_, name, loss) as what) ->
+             Own_page.row ~name ~hint:(R.Const loss)
+               (Own_page.control
+                  <Button on_click=(fun () -> clear ~on_clear what)>
+                    "Clear…"
+                  </Button>))
+           clears)
+  in
+  Own_page.make ~title:"Settings" [ general; websites; privacy; visits ]

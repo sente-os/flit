@@ -1,0 +1,86 @@
+(* What the browser's own pages share: one column in the middle, no wider than
+   is easily read across, its title on top. *)
+
+open Guitype
+module R = Reactive
+
+let widest = 54.
+
+(* The height, in ems, of a row of controls: a menu's, which a button alone
+   would be taller than. *)
+let tall = 2.
+
+let stack ~spacing views =
+  Column.make ~spacing:(R.Const spacing)
+    ~children:(List.map (fun view -> R.Const view) views)
+    ()
+
+(* What belongs together, on white, with a line between one and the next. *)
+let card views =
+  let parted =
+    List.concat
+      (List.mapi
+         (fun i view -> if i = 0 then [ view ] else [ <Separator />; view ])
+         views)
+  in
+  <Tile on_click=ignore>(stack ~spacing:(Ems 0.75) parted)</Tile>
+
+let control view = <Frame height=(Exactly tall)>view</Frame>
+
+let muted text =
+  Paragraph.make ~selectable:(R.Const false)
+    ~spans:
+      (R.Derived
+         (fun () ->
+           [
+             {
+               Paragraph.from = 0;
+               upto = String.length (R.get text);
+               size = Body;
+               bold = false;
+               italic = false;
+               fixed = false;
+               tone = Muted;
+             };
+           ]))
+    ~children:[ text ] ()
+
+(* A setting: its name, what it means if that is not plain, and its control at
+   the column's right edge. *)
+let row ~name ?hint control =
+  let called = <Label>name</Label> in
+  let said =
+    match hint with
+    | Some hint -> stack ~spacing:No_spacing [ called; muted hint ]
+    | None ->
+        (* As tall as a control, so that a checkbox's row is too. The row is not
+           given a height: a menu may be taller, and would be cut. *)
+        <Column spacing=No_spacing margin_top=(Ems 0.3) margin_bottom=(Ems 0.3)>
+          called
+        </Column>
+  in
+  <Row>said control</Row>
+
+(* A card under its name. *)
+let section name view =
+  stack ~spacing:(Ems 0.5) [ <Heading>name</Heading>; view ]
+
+let make ~title ?(tools = []) parts =
+  let head =
+    Row.make
+      ~children:
+        (List.map
+           (fun view -> R.Const view)
+           (<Title>title</Title> :: <Glue /> :: tools))
+      ()
+  in
+  <Scroll document=false border=false margin=(Ems 2.)>
+    (* The outer one takes the room, or the window could be no wider. *)
+    <Frame width=Fill>
+      <Column>
+        <Frame width=(At_most widest) align=Center>
+          (stack ~spacing:(Ems 1.5) ((head :: parts) @ [ <Glue /> ]))
+        </Frame>
+      </Column>
+    </Frame>
+  </Scroll>

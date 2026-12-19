@@ -1,0 +1,1110 @@
+open Guitype
+module R = Reactive
+module Protocol = Engine.Protocol
+module History = Store.History
+module Seek = Store.Seek
+module Bookmarks = Store.Bookmarks
+module Session = Store.Session
+module Saving = Store.Saving
+module Opened = Store.Opened
+
+type 'a held = { now : 'a R.accessor; set : 'a -> unit }
+
+let held value =
+  let now, setter = R.create_signal value in
+  { now; set = R.set setter }
+
+(* Navigator's arrows, in ems: the toolbar's other buttons are as large. *)
+let as_an_arrow = 2.6
+
+(* The room round the toolbar's buttons and its address. An icon has room of
+   its own in its button, so the buttons need none beside them. *)
+let bar = Guitype.Ems (1. /. 3.)
+
+(* What a tab shows: a site, or a page of the browser's own. *)
+type shows = Site | The_history | The_downloads | The_settings
+
+type tab = {
+  id : Protocol.tab;
+  title : string held;
+  address : string held;
+  typed : string option held;
+  loading : bool held;
+  history : Protocol.history held;
+  frame : Live.frame option held;
+  cursor : Live.cursor held;
+  asks : (unit -> unit) Queue.t;
+  shows : shows held;
+  mutable known : bool; (* whether the engine has been told of it *)
+  zoom : int held;
+  icon : string option held;
+  sound : Protocol.sound held;
+  down : bool held; (* whether its page stopped, and shows nothing *)
+}
+
+(* What the view was given and has not shown yet: whose frame it was, if the
+   engine waits to hear that it was copied. *)
+type given = { owner : Protocol.tab option; frame : Live.frame }
+
+(* Where pages are shown: the window, and the whole screen. *)
+type pane = {
+  shown : given option held;
+  waiting : given Queue.t;
+  mutable size : Protocol.size option;
+}
+
+let pane () = { shown = held None; waiting = Queue.create (); size = None }
+
+(* Who has the whole screen: a page, as a video's, or the person's pages. *)
+type fills = Nobody | The_page of Protocol.tab | The_person
+
+(* The text sought in the page, and the engine's answer. *)
+type search = { text : string held; found : Protocol.found option held }
+
+(* What is made now is in its window only once this handler is done. *)
+let focus_later view =
+  App.fork (fun () ->
+      Eio.Fiber.yield ();
+      View.focus view)
+
+let new_tab ?(known = false) id =
+  {
+    id;
+    title = held "";
+    address = held "";
+    typed = held None;
+    loading = held false;
+    history = held { Protocol.back = false; forward = false };
+    frame = held None;
+    cursor = held Live.Arrow;
+    asks = Queue.create ();
+    shows = held Site;
+    known;
+    zoom = held 100;
+    icon = held None;
+    sound = held Protocol.Silent;
+    down = held false;
+  }
+
+let name tab =
+  match (R.get tab.shows.now, R.get tab.title.now, R.get tab.address.now) with
+  | The_history, _, _ -> "History"
+  | The_downloads, _, _ -> "Downloads"
+  | The_settings, _, _ -> "Settings"
+  | Site, "", "" -> "New tab"
+  | Site, "", address -> address
+  | Site, title, _ -> title
+
+let icon_on tab : Drawing.icon option =
+  match R.get tab.shows.now with
+  | Site -> Option.map (fun file -> Drawing.Picture file) (R.get tab.icon.now)
+  | The_history -> Some (File "/boot/system/preferences/Time")
+  | The_downloads -> Some (Type "application/x-vnd.be-directory")
+  | The_settings -> Some (File Sys.executable_name)
+
+let has_nothing tab = String.equal (R.get tab.address.now) ""
+
+(* Who a page's question is from: a page may write anything in it. *)
+let says tab text =
+  let site =
+    match History_page.site (R.get tab.address.now) with
+    | "" -> "This page"
+    | site -> site
+  in
+  Printf.sprintf "%s says:\n\n%s" site text
+
+(* What the browser needs of the engine: where a line for it goes, and what runs
+   it, telling of its events, until it ends. *)
+type engine = {
+  send : string -> unit;
+  run : (Protocol.event -> unit) -> Eio.Process.exit_status;
+}
+
+type tool = Back | Forward | Reload | Star | Tabs
+
+(* What the menu's own submenus have. *)
+type place = All | Keep_this | Page of string
+
+type wish =
+  | Press of tool
+  | Edit of Protocol.edit
+  | Open_in_tab of string
+  | Copy_text of string
+  | Save of string
+  | Copy_picture
+
+let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
+  let next = ref 0 in
+  let fresh () =
+    incr next;
+    new_tab !next
+  in
+  let window = pane () and whole = pane () in
+  let fills = held Nobody in
+  let downloads = held [] in
+  let searching = held false in
+  let scale = ref 1. and buttons = ref Protocol.no_buttons in
+  let sized = ref false in
+  (* What was asked for before the engine was told how Flit is to work. *)
+  let to_visit = Queue.create () in
+  let closed = held [] in
+  let search = held None in
+  let within parent name =
+    let path = Filename.concat parent name in
+    (match Sys.mkdir path 0o700 with
+    | () -> ()
+    | exception Sys_error why ->
+        if not (Sys.file_exists path) then
+          Logs.warn (fun m -> m "a folder was not made: %s" why));
+    path
+  in
+  let settings = within settings "Flit" in
+  let history_folder = within settings "History" in
+  History.take_in history_folder ~file:(Filename.concat settings "history");
+  let bookmarks_folder = within settings "Bookmarks" in
+  let icons_folder = within (within cache "Flit") "icons" in
+  let visits = held (History.read history_folder) in
+  let bookmarks = held (Bookmarks.all bookmarks_folder) in
+  let icon_of site =
+    let file = Filename.concat icons_folder (site ^ ".png") in
+    if Sys.file_exists file then Some file else None
+  in
+  let prompt = held None in
+  let settings_file = Filename.concat settings "settings" in
+  let tabs_file = Filename.concat settings "tabs" in
+  let chosen = held (Settings.read settings_file) in
+  (* Whether the next download is one to ask about, whatever is chosen. *)
+  let asks_where = ref false in
+  let opened =
+    match (R.get chosen.now).start with
+    | Empty_tab -> []
+    | Last_tabs ->
+        List.map
+          (fun (kept : Session.tab) ->
+            let tab = fresh () in
+            tab.address.set kept.address;
+            tab.title.set kept.title;
+            (tab, kept.shown))
+          (Session.read tabs_file)
+  in
+  let first, all =
+    match opened with
+    | [] ->
+        let tab = fresh () in
+        (tab, [ tab ])
+    | (tab, _) :: _ ->
+        ( Option.fold (List.find_opt snd opened) ~none:tab ~some:fst,
+          List.map fst opened )
+  in
+  let tabs = held all in
+  let current = held first in
+  let find id = List.find_opt (fun tab -> tab.id = id) (R.get tabs.now) in
+  let is_current tab = (R.get current.now).id = tab.id in
+
+  let tell command = send (Protocol.line command) in
+  let showing () =
+    match R.get fills.now with
+    | Nobody -> window
+    | The_page _ | The_person -> whole
+  in
+  let give owner frame =
+    let pane = showing () and given = { owner; frame } in
+    Queue.push given pane.waiting;
+    pane.shown.set (Some given)
+  in
+  let present tab =
+    Option.iter (fun size -> tell (Size (tab.id, size))) (showing ()).size;
+    tell (Show tab.id)
+  in
+  let fill who =
+    whole.size <- None;
+    fills.set who
+  in
+  (* What was not shown yet never will be, and the engine waits for it. *)
+  let unfill () =
+    let who = R.get fills.now in
+    fills.set Nobody;
+    whole.shown.set None;
+    Queue.iter
+      (fun { owner; frame = _ } ->
+        Option.iter (fun id -> tell (Shown id)) owner)
+      whole.waiting;
+    Queue.clear whole.waiting;
+    (match who with
+    | The_page id ->
+        tell (Unfill id);
+        tell (Filled (id, false))
+    | The_person | Nobody -> ());
+    let tab = R.get current.now in
+    Option.iter (fun size -> tell (Size (tab.id, size))) window.size
+  in
+  let end_search () =
+    if Option.is_some (R.get search.now) then (
+      search.set None;
+      tell (Find_end (R.get current.now).id))
+  in
+  let make_known tab =
+    if not tab.known then (
+      tab.known <- true;
+      tell (New (tab.id, Ordinary)))
+  in
+  (* A tab of last time's is loaded once it is looked at. *)
+  let wake tab =
+    if (not tab.known) && not (has_nothing tab) then (
+      make_known tab;
+      present tab;
+      tell (Open (tab.id, R.get tab.address.now)))
+  in
+  let select tab =
+    end_search ();
+    (match R.get fills.now with
+    | The_page id when id <> tab.id -> unfill ()
+    | The_page _ | The_person | Nobody -> ());
+    if not (is_current tab) then tell (Hide (R.get current.now).id);
+    current.set tab;
+    present tab;
+    (match R.get tab.frame.now with
+    | Some frame -> give None { frame with memory = frame.memory }
+    | None -> (showing ()).shown.set None);
+    Queue.iter App.fork tab.asks;
+    Queue.clear tab.asks;
+    wake tab
+  in
+  (* What a page asks waits until its tab is the one shown. *)
+  let ask tab question =
+    if is_current tab then App.fork question else Queue.push question tab.asks
+  in
+  let open_ tab address =
+    tab.typed.set None;
+    tab.address.set address;
+    tab.shows.set Site;
+    if not tab.known then (
+      make_known tab;
+      if is_current tab then present tab);
+    tell (Open (tab.id, address))
+  in
+  let add ?address () =
+    let tab = fresh () in
+    tabs.set (R.get tabs.now @ [ tab ]);
+    make_known tab;
+    select tab;
+    Option.iter (open_ tab) address
+  in
+  (* In the tab that has it, the one shown if it is empty, or a new one. *)
+  let visit address =
+    let has tab = String.equal (R.get tab.address.now) address in
+    let shown = R.get current.now in
+    match (List.find_opt has (R.get tabs.now), R.get shown.shows.now) with
+    | Some tab, _ -> select tab
+    | None, Site when has_nothing shown -> open_ shown address
+    | None, (Site | The_history | The_downloads | The_settings) ->
+        add ~address ()
+  in
+  let show_own page =
+    let is_it tab =
+      match (R.get tab.shows.now, page) with
+      | The_history, The_history
+      | The_downloads, The_downloads
+      | The_settings, The_settings ->
+          true
+      | (Site | The_history | The_downloads | The_settings), _ -> false
+    in
+    match List.find_opt is_it (R.get tabs.now) with
+    | Some tab -> select tab
+    | None ->
+        let tab = fresh () in
+        tab.shows.set page;
+        tabs.set (R.get tabs.now @ [ tab ]);
+        select tab
+  in
+  let close tab =
+    let all = R.get tabs.now in
+    let rest = List.filter (fun other -> other.id <> tab.id) all in
+    match rest with
+    | [] -> App.quit ()
+    | next :: _ ->
+        let after =
+          let rec neighbour = function
+            | a :: b :: _ when a.id = tab.id -> b
+            | a :: [ b ] when b.id = tab.id -> a
+            | _ :: others -> neighbour others
+            | [] -> next
+          in
+          neighbour all
+        in
+        let was_current = is_current tab in
+        (match R.get tab.address.now with
+        | "" -> ()
+        | address -> closed.set (address :: R.get closed.now));
+        tabs.set rest;
+        tell (Close tab.id);
+        if was_current then select after
+  in
+
+  let move id place =
+    let all = R.get tabs.now in
+    match (find id, List.find_index (fun tab -> tab.id = id) all) with
+    | Some tab, Some before when before <> place ->
+        let rest = List.filter (fun other -> other.id <> id) all in
+        tabs.set
+          (List.filteri (fun i _ -> i < place) rest
+          @ (tab :: List.filteri (fun i _ -> i >= place) rest))
+    | Some _, Some _ | Some _, None | None, _ -> ()
+  in
+
+  let go pages () = tell (Go ((R.get current.now).id, pages)) in
+  let reload () =
+    let tab = R.get current.now in
+    tell (if R.get tab.loading.now then Stop tab.id else Reload tab.id)
+  in
+  let here (bookmark : Bookmarks.t) =
+    String.equal bookmark.address (R.get (R.get current.now).address.now)
+  in
+  let starred () = List.exists here (R.get bookmarks.now) in
+  let star () =
+    let tab = R.get current.now in
+    let address = R.get tab.address.now in
+    if not (String.equal address "") then (
+      let done_ =
+        match List.find_opt here (R.get bookmarks.now) with
+        | Some bookmark -> Bookmarks.remove bookmark
+        | None -> Bookmarks.add bookmarks_folder ~title:(name tab) ~address
+      in
+      bookmarks.set (Bookmarks.all bookmarks_folder);
+      match done_ with
+      | Ok () -> ()
+      | Error why ->
+          App.fork (fun () ->
+              Dialog.tell ~kind:Warning
+                (Printf.sprintf "The bookmark could not be changed: %s."
+                   (Guitype_haiku.error_to_string why))))
+  in
+  let reopen () =
+    match R.get closed.now with
+    | [] -> ()
+    | address :: rest ->
+        closed.set rest;
+        add ~address ()
+  in
+  let forget () =
+    History.forget history_folder;
+    visits.set []
+  in
+  let press = function
+    | Back -> go (-1) ()
+    | Forward -> go 1 ()
+    | Reload -> reload ()
+    | Star -> star ()
+    | Tabs -> searching.set true
+  in
+
+  let grant tab = function
+    | Press tool -> press tool
+    | Edit edit -> tell (Edit (tab.id, edit))
+    | Open_in_tab address -> add ~address ()
+    | Copy_text text -> Clipboard.copy text
+    | Save address ->
+        asks_where := true;
+        tell (Download (tab.id, address))
+    | Copy_picture -> tell (Copy_image tab.id)
+  in
+  let menu tab ({ editable; link; image; selection } : Protocol.pressed) =
+    let about address items =
+      Option.fold address ~none:[] ~some:(fun address ->
+          List.map (fun (label, wish) -> (label, wish address)) items)
+    in
+    let open_in_tab address = Open_in_tab address in
+    let copy_text text = Copy_text text in
+    let save address = Save address in
+    let { Protocol.back; forward } = R.get tab.history.now in
+    let only shown item = if shown then [ item ] else [] in
+    let bare =
+      (not editable) && List.for_all Option.is_none [ link; image; selection ]
+    in
+    let groups =
+      [
+        about link
+          [
+            ("Open link in new tab", open_in_tab);
+            ("Copy link address", copy_text);
+            ("Save link as…", save);
+          ];
+        about image
+          [
+            ("Open image in new tab", open_in_tab);
+            ("Copy image", fun _ -> Copy_picture);
+            ("Copy image address", copy_text);
+            ("Save image as…", save);
+          ];
+        (if bare then
+           only back ("Back", Press Back)
+           @ only forward ("Forward", Press Forward)
+           @ [ ("Reload", Press Reload) ]
+         else []);
+        only editable ("Undo", Edit Undo) @ only editable ("Redo", Edit Redo);
+        only (editable && Option.is_some selection) ("Cut", Edit Cut)
+        @ only (Option.is_some selection) ("Copy", Edit Copy)
+        @ only editable ("Paste", Edit Paste);
+        [ ("Select all", Edit Select_all) ];
+      ]
+    in
+    Option.iter (grant tab)
+      (Dialog.menu
+         (List.filter (fun group -> not (List.is_empty group)) groups))
+  in
+  let choose tab list groups =
+    let item { Protocol.item; selected; label } =
+      ((if selected then "✓ " ^ label else label), item)
+    in
+    tell (Chosen (tab.id, list, Dialog.menu (List.map (List.map item) groups)))
+  in
+  let ended (download : Protocol.download) =
+    let say title =
+      notify
+        ~id:(Printf.sprintf "download-%d" download.number)
+        ~title
+        ~opens:(Some (Filename.dirname download.path))
+        (Filename.basename download.path)
+    in
+    match download.state with
+    | Going | Paused | Stopped -> ()
+    | Done -> say "Download complete"
+    | Failed -> say "Download failed"
+  in
+
+  let listed (download : Protocol.download) =
+    let same (other : Protocol.download) = other.number = download.number in
+    let all = R.get downloads.now in
+    downloads.set
+      (if List.exists same all then
+         List.map (fun other -> if same other then download else other) all
+       else download :: all)
+  in
+  let permission tab question what site =
+    let wants =
+      match (what : Protocol.permission) with
+      | Camera -> "use your camera"
+      | Microphone -> "use your microphone"
+      | Geolocation -> "know where you are"
+      | Notifications -> "show you notifications"
+    in
+    (* A page from a file has no site, which the web writes as null. *)
+    let who =
+      if String.equal site "null" then "This page" else History_page.site site
+    in
+    let answer =
+      Dialog.alert ~kind:Idea
+        ~text:(Printf.sprintf "%s wants to %s." who wants)
+        ~buttons:
+          [
+            ("Not now", Protocol.Later);
+            ("Allow once", Once);
+            ("Always allow", Always);
+          ]
+        ()
+    in
+    tell (Permit (tab.id, question, answer))
+  in
+
+  let heard : Protocol.event -> unit =
+   fun event ->
+    let on id f = Option.iter f (find id) in
+    match event with
+    | Ready -> ()
+    | Title (id, title) -> on id (fun tab -> tab.title.set title)
+    | Address (id, address) -> on id (fun tab -> tab.address.set address)
+    | Loading (id, loading) -> on id (fun tab -> tab.loading.set loading)
+    | History (id, history) -> on id (fun tab -> tab.history.set history)
+    | Cursor (id, cursor) -> on id (fun tab -> tab.cursor.set cursor)
+    | Wants (_, address) -> add ~address ()
+    | Opened (id, shown) ->
+        let tab = new_tab ~known:true id in
+        tabs.set (R.get tabs.now @ [ tab ]);
+        if shown then select tab
+    | Closed id -> on id close
+    | Fill (id, true) ->
+        on id (fun tab ->
+            if is_current tab then fill (The_page id)
+            else (
+              tell (Unfill id);
+              tell (Filled (id, false))))
+    | Fill (id, false) -> (
+        match R.get fills.now with
+        | The_page filling when filling = id -> unfill ()
+        | The_page _ | The_person | Nobody -> ())
+    | Sound (id, sound) -> on id (fun tab -> tab.sound.set sound)
+    | Crashed (id, down) -> on id (fun tab -> tab.down.set down)
+    | Permission (id, question, what, site) ->
+        on id (fun tab -> ask tab (fun () -> permission tab question what site))
+    | Outside (id, question, program) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                let text =
+                  Printf.sprintf "%s wants to open %s."
+                    (History_page.site (R.get tab.address.now))
+                    program
+                in
+                let buttons = [ ("Cancel", false); ("Open", true) ] in
+                tell (Answer (id, question, Dialog.alert ~text ~buttons ()))))
+    | Notice (number, { title; text; site }) ->
+        let id = Printf.sprintf "notice-%d" number in
+        let site = History_page.site site in
+        let text = if String.equal text "" then site else text ^ "\n" ^ site in
+        notify ~id ~title ~opens:None text
+    | Alert (id, text) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                Dialog.tell (says tab text);
+                tell (Alerted id)))
+    | Confirm (id, text) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                let buttons = [ ("Cancel", false); ("OK", true) ] in
+                let yes = Dialog.alert ~text:(says tab text) ~buttons () in
+                tell (Confirmed (id, yes))))
+    | Prompt (id, { text; default }) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                let answer text =
+                  prompt.set None;
+                  tell (Prompted (id, text))
+                in
+                prompt.set
+                  (Some { Prompt.text = says tab text; default; answer })))
+    | Leave (id, question) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                let yes =
+                  Dialog.alert ~kind:Warning
+                    ~text:"Leave this page? What you typed in it may be lost."
+                    ~buttons:[ ("Stay", false); ("Leave", true) ]
+                    ()
+                in
+                tell (Answer (id, question, yes))))
+    | Choose (id, list, groups) ->
+        on id (fun tab -> ask tab (fun () -> choose tab list groups))
+    | Menu (id, pressed) ->
+        on id (fun tab -> ask tab (fun () -> menu tab pressed))
+    | Files (id, several) ->
+        on id (fun tab ->
+            ask tab (fun () ->
+                let title =
+                  if several then "Choose files" else "Choose a file"
+                in
+                let paths = Dialog.open_files ~title ~button:"Choose" () in
+                let paths = if several then paths else List.take 1 paths in
+                tell (Picked (id, paths))))
+    | Where (question, name) -> (
+        let asked = !asks_where in
+        asks_where := false;
+        let taken path =
+          Sys.file_exists path
+          || List.exists
+               (fun (download : Protocol.download) ->
+                 String.equal download.path path)
+               (R.get downloads.now)
+        in
+        match (R.get chosen.now).folder with
+        | Some folder when Sys.file_exists folder && not asked ->
+            tell (Place (question, Some (Saving.free ~taken folder name)))
+        | Some _ | None ->
+            App.fork (fun () ->
+                let path = Dialog.save_file ~title:"Save as" ~name () in
+                tell (Place (question, path))))
+    | Downloading download ->
+        listed download;
+        ended download
+    | Forgotten number ->
+        downloads.set
+          (List.filter
+             (fun (download : Protocol.download) -> download.number <> number)
+             (R.get downloads.now))
+    | Zoomed (id, zoom) -> on id (fun tab -> tab.zoom.set zoom)
+    | Icon (id, icon) -> on id (fun tab -> tab.icon.set icon)
+    | Found (id, found) ->
+        on id (fun tab ->
+            if is_current tab then
+              Option.iter
+                (fun search -> search.found.set (Some found))
+                (R.get search.now))
+    | Visited (_, address, title) ->
+        if (R.get chosen.now).history then
+          visits.set
+            (History.visit history_folder (R.get visits.now) ~at:(now ())
+               ~address ~title)
+    | Trouble text -> App.fork (fun () -> Dialog.tell ~kind:Warning text)
+    | Frame (id, frame) -> (
+        match find id with
+        | Some tab ->
+            tab.frame.set (Some frame);
+            if is_current tab then give (Some id) frame else tell (Shown id)
+        | None -> ())
+  in
+
+  let toggle_whole () =
+    match R.get fills.now with
+    | Nobody -> fill The_person
+    | The_page _ | The_person -> unfill ()
+  in
+  let on_resized pane size =
+    let first_time = Option.is_none pane.size in
+    pane.size <- Some size;
+    scale := size.Protocol.scale;
+    let tab = R.get current.now in
+    if pane == showing () && tab.known then tell (Size (tab.id, size));
+    if first_time then
+      match R.get fills.now with
+      | The_page id when pane == whole -> tell (Filled (id, true))
+      | The_page _ | The_person | Nobody -> ()
+  in
+  let on_view pane : Live.event -> unit = function
+    | Resized (width, height, scale) ->
+        on_resized pane { width; height; scale };
+        if not !sized then (
+          sized := true;
+          tell (Icons icons_folder);
+          List.iter tell (Settings.commands (R.get chosen.now));
+          if has_nothing first then (
+            make_known first;
+            present first)
+          else wake first;
+          Queue.iter visit to_visit;
+          Queue.clear to_visit)
+    | Shown -> (
+        match Queue.take_opt pane.waiting with
+        | Some { owner = Some id; frame = _ } -> tell (Shown id)
+        | Some { owner = None; frame = _ } | None -> ())
+    | Key_down (Function 11, _, _) -> toggle_whole ()
+    | ( Focused _ | Moved _ | Pressed _ | Released _ | Scrolled _ | Key_down _
+      | Key_up _ | Left ) as event ->
+        let after, line =
+          Protocol.input (R.get current.now).id ~scale:!scale !buttons event
+        in
+        buttons := after;
+        Option.iter send line
+  in
+
+  let live pane =
+    <Live_view
+      frame=(Option.map
+               (fun { frame; owner = _ } -> frame)
+               (R.get pane.shown.now))
+      cursor=(R.get (R.get current.now).cursor.now)
+      on_event=(on_view pane)
+    />
+  in
+  let page = live window in
+  let text () =
+    let tab = R.get current.now in
+    Option.value (R.get tab.typed.now) ~default:(R.get tab.address.now)
+  in
+  let field =
+    <Search_field
+      hint="Search or enter address"
+      text=(text ())
+      on_change=(fun text -> (R.get current.now).typed.set (Some text))
+      on_key=(function
+               | Enter ->
+                   let tab = R.get current.now in
+                   let text = String.trim (text ()) in
+                   if not (String.equal text "") then (
+                     open_ tab text;
+                     View.focus page)
+               | Left | Right | Up | Down | Page_up | Page_down | Home | End
+               | Escape | Backspace | Delete | Char _ | Command _ ->
+                   ())
+    />
+  in
+  let add () =
+    add ();
+    View.focus field
+  in
+  let history () = R.get (R.get current.now).history.now in
+  let neighbour by =
+    let all = R.get tabs.now in
+    let count = List.length all in
+    Option.iter
+      (fun i ->
+        Option.iter select (List.nth_opt all ((i + by + count) mod count)))
+      (List.find_index is_current all)
+  in
+  let zoom step = tell (Zoom ((R.get current.now).id, step)) in
+  let find_in_page () =
+    match R.get (R.get current.now).shows.now with
+    | The_history | The_downloads | The_settings -> ()
+    | Site ->
+        if Option.is_none (R.get search.now) then
+          search.set (Some { text = held ""; found = held None })
+  in
+  let shortcuts : (Key.shortcut * (unit -> unit)) list =
+    [
+      (Command (Char '='), fun () -> zoom In);
+      (Command (Char '+'), fun () -> zoom In);
+      (Command (Char '-'), fun () -> zoom Out);
+      (Command (Char '0'), fun () -> zoom Actual_size);
+      (Command Enter, toggle_whole);
+      (Command (Char 'b'), star);
+      (Shift_command (Char 'a'), fun () -> searching.set true);
+      (Command (Char 'w'), fun () -> close (R.get current.now));
+      (Command (Char 'l'), fun () -> View.focus field);
+      (Command (Char 'r'), reload);
+      (Command Left, go (-1));
+      (Command Right, go 1);
+      (Shift_command Left, fun () -> neighbour (-1));
+      (Shift_command Right, fun () -> neighbour 1);
+    ]
+  in
+  let icon = Icons.draw ~folder:icons in
+  let find_bar search =
+    let again forward () =
+      let id = (R.get current.now).id in
+      tell (if forward then Find_next id else Find_previous id)
+    in
+    let found () =
+      match (R.get search.text.now, R.get search.found.now) with
+      | "", _ | _, None -> ""
+      | _, Some { of_ = 0; at = _ } -> "Not found"
+      | _, Some { at; of_ } -> Printf.sprintf "%d of %d" at of_
+    in
+    let none () =
+      match R.get search.found.now with
+      | Some { of_; at = _ } -> of_ = 0
+      | None -> true
+    in
+    let field =
+      <Search_field
+        hint="Find in page"
+        text=(R.get search.text.now)
+        on_change=(fun text ->
+                    search.text.set text;
+                    let id = (R.get current.now).id in
+                    if String.equal text "" then (
+                      search.found.set None;
+                      tell (Find_end id))
+                    else tell (Find (id, text)))
+        on_key=(function
+                 | Enter -> again true ()
+                 | Escape -> end_search ()
+                 | Left | Right | Up | Down | Page_up | Page_down | Home | End
+                 | Backspace | Delete | Char _ | Command _ ->
+                     ())
+      />
+    in
+    focus_later field;
+    <Row margin=Small spacing=Small>
+      <Frame width=(Exactly 20.) valign=Middle>field</Frame>
+      <Button enabled=(not (none ())) on_click=(again false)>"Previous"</Button>
+      <Button enabled=(not (none ())) on_click=(again true)>"Next"</Button>
+      <Label>(found ())</Label>
+      <Glue />
+      <Button on_click=end_search>"Done"</Button>
+    </Row>
+  in
+  let percent () = R.get (R.get current.now).zoom.now in
+  let recent () =
+    List.map
+      (fun (page : History.page) ->
+        ( (if String.equal page.title "" then page.address else page.title),
+          Page page.address ))
+      (List.take 15 (R.get visits.now))
+  in
+  let show_bookmarks () =
+    App.fork (fun () ->
+        match Program.open_url ("file://" ^ bookmarks_folder) with
+        | Ok () -> ()
+        | Error error ->
+            Dialog.tell ~kind:Warning (Program.error_to_string error))
+  in
+  let change settings =
+    let before = R.get chosen.now in
+    chosen.set settings;
+    Settings.write settings_file settings;
+    (* A list of what to block is fetched for each that is told. *)
+    let told = List.map Protocol.line (Settings.commands before) in
+    List.iter
+      (fun command ->
+        if not (List.exists (String.equal (Protocol.line command)) told) then
+          tell command)
+      (Settings.commands settings)
+  in
+  let clear = function
+    | Settings.Visits ->
+        forget ();
+        tell (Clear Downloads)
+    | By_sites ->
+        tell (Clear Copies);
+        tell (Clear Site_data)
+    | Answers -> tell (Clear Answers)
+  in
+  let program_menu =
+    [
+      <Menu.Item shortcut=(Command (Char 't')) on_click=add>
+        "New tab"
+      </Menu.Item>;
+      <Menu.Item
+        shortcut=(Shift_command (Char 't'))
+        enabled=(not (List.is_empty (R.get closed.now)))
+        on_click=reopen>
+        "Reopen closed tab"
+      </Menu.Item>;
+      <Menu.Separator />;
+      <Menu.Choice
+        title="History"
+        choices=(("Show all history", All) :: recent ())
+        chosen=(fun _ -> false)
+        on_choose=(function
+                    | All | Keep_this -> show_own The_history
+                    | Page address -> open_ (R.get current.now) address)
+      />;
+      <Menu.Choice
+        title="Bookmarks"
+        choices=(( (if starred () then "Remove this bookmark"
+                    else "Bookmark this page"),
+                   Keep_this )
+                :: ("Show in folder", All)
+                :: List.map
+                     (fun (bookmark : Bookmarks.t) ->
+                       (bookmark.title, Page bookmark.address))
+                     (R.get bookmarks.now))
+        chosen=(fun _ -> false)
+        on_choose=(function
+                    | All -> show_bookmarks ()
+                    | Keep_this -> star ()
+                    | Page address -> open_ (R.get current.now) address)
+      />;
+      <Menu.Item
+        shortcut=(Command (Char 'd'))
+        on_click=(fun () -> show_own The_downloads)>
+        "Downloads"
+      </Menu.Item>;
+      <Menu.Separator />;
+      <Menu.Choice
+        title="Zoom"
+        choices=[
+                  ("Zoom in", Protocol.In);
+                  ("Zoom out", Out);
+                  ( Printf.sprintf "Actual size (now %d%%)" (percent ()),
+                    Actual_size );
+                ]
+        chosen=(fun _ -> false)
+        on_choose=zoom
+      />;
+      <Menu.Item on_click=toggle_whole>"Full screen"</Menu.Item>;
+      <Menu.Item shortcut=(Command (Char 'f')) on_click=find_in_page>
+        "Find in page…"
+      </Menu.Item>;
+    ]
+  in
+  <Window
+    title=(name (R.get current.now))
+    document=true
+    program_menu
+    size=(80., 50.)
+    margin=No_spacing
+    shortcuts
+    on_settings=(fun () -> show_own The_settings)
+    on_close=App.quit>
+    <Column spacing=No_spacing>
+      (Tab_bar.make
+         ~tabs:
+           (R.Derived
+              (fun () ->
+                List.map
+                  (fun tab ->
+                    {
+                      Tab_bar.value = tab.id;
+                      title = name tab;
+                      icon = icon_on tab;
+                      sound = R.get tab.sound.now;
+                    })
+                  (R.get tabs.now)))
+         ~selected:
+           (R.Derived
+              (fun () ->
+                let id = (R.get current.now).id in
+                fun other -> other = id))
+         ~on_select:(fun id -> Option.iter select (find id))
+         ~on_move:move
+         ~on_close:(fun id -> Option.iter close (find id))
+         ~on_mute:(fun id -> tell (Mute id))
+         ~on_add:add ())
+      <Row spacing=No_spacing margin_top=bar margin_bottom=bar>
+        <Navigator.Back enabled=(history ()).back on_click=(go (-1)) />
+        <Navigator.Forward enabled=(history ()).forward on_click=(go 1) />
+        <Tools
+          tools=[
+                  [
+                    {
+                      Tools.value = Reload;
+                      tip = "Reload";
+                      draw =
+                        (fun frame ->
+                          icon
+                            (if R.get (R.get current.now).loading.now then Stop
+                             else Reload)
+                            frame);
+                    };
+                  ];
+                ]
+          size=as_an_arrow
+          picture=1.67
+          lit=(fun _ -> false)
+          on_press=press
+        />
+        <Column spacing=No_spacing margin_left=bar margin_right=bar>
+          <Glue /> field <Glue />
+        </Column>
+        <Tools
+          tools=[
+                  [
+                    {
+                      Tools.value = Star;
+                      tip = "Bookmark";
+                      draw =
+                        (fun frame ->
+                          icon (if starred () then Star else No_star) frame);
+                    };
+                  ];
+                ]
+          size=as_an_arrow
+          picture=1.67
+          lit=(fun _ -> false)
+          on_press=press
+        />
+        <Tools
+          tools=[
+                  [
+                    {
+                      Tools.value = Tabs;
+                      tip = "Search tabs, bookmarks and history";
+                      draw = (fun frame -> Icons.tabs frame);
+                    };
+                  ];
+                ]
+          size=as_an_arrow
+          picture=1.67
+          lit=(fun _ -> false)
+          on_press=press
+        />
+        <Navigator.Menu />
+      </Row>
+      <Pages
+        shown=(let tab = R.get current.now in
+               match R.get tab.shows.now with
+               | Site -> if R.get tab.down.now then 4 else 0
+               | The_history -> 1
+               | The_downloads -> 2
+               | The_settings -> 3)>
+        page
+        (History_page.make ~now ~visits:visits.now ~icon:icon_of
+           ~on_open:(fun address -> open_ (R.get current.now) address)
+           ~on_forget:forget ())
+        (Downloads_page.make ~downloads:downloads.now
+           ~on_steer:(fun number how -> tell (Steer (number, how)))
+           ())
+        (Settings.make ~app ~now:chosen.now ~change ~on_clear:clear ())
+        <Empty
+          document=true
+          title="This page stopped working"
+          hint="Reload it to try again."
+        />
+      </Pages>
+      <Show when_=(Option.is_some (R.get search.now))>
+        (fun () ->
+          match R.untrack (fun () -> R.get search.now) with
+          | Some search -> find_bar search
+          | None -> <Glue />)
+      </Show>
+    </Column>
+  </Window>;
+  Search.make ~shown:searching.now
+    ~tabs:
+      (R.Derived
+         (fun () ->
+           List.map
+             (fun tab ->
+               {
+                 Seek.id = tab.id;
+                 title = name tab;
+                 address = R.get tab.address.now;
+               })
+             (R.get tabs.now)))
+    ~bookmarks:bookmarks.now ~visits:visits.now ~icon:icon_of
+    ~on_open:(fun place ->
+      searching.set false;
+      match place with
+      | Tab { id; _ } -> Option.iter select (find id)
+      | Bookmark { address; _ } | Visit { address; _ } -> visit address)
+    ~on_dismiss:(fun () -> searching.set false)
+    ();
+  Window.while_
+    (R.Derived
+       (fun () ->
+         match R.get fills.now with
+         | The_page _ | The_person -> true
+         | Nobody -> false))
+    (fun () ->
+      let screen = live whole in
+      let shortcuts = (Key.Escape, unfill) :: shortcuts in
+      <Window
+        full_screen=true
+        margin=No_spacing
+        size=(64., 36.)
+        shortcuts
+        title="Flit"
+        on_close=unfill>
+        screen
+      </Window>;
+      View.focus screen);
+  (* Their files are Tracker's to delete and rename too. *)
+  R.create_effect (fun () ->
+      let history =
+        match R.get (R.get current.now).shows.now with
+        | The_history -> true
+        | Site | The_downloads | The_settings -> false
+      in
+      if R.get searching.now || history then
+        R.untrack (fun () ->
+            visits.set (History.still_there (R.get visits.now));
+            bookmarks.set (Bookmarks.all bookmarks_folder)));
+  (* Kept as they change, as Flit may be ended by anything. *)
+  R.create_effect (fun () ->
+      match (R.get chosen.now).start with
+      | Empty_tab -> Session.forget tabs_file
+      | Last_tabs ->
+          let current = (R.get current.now).id in
+          Session.write tabs_file
+            (List.filter_map
+               (fun tab ->
+                 match (R.get tab.shows.now, R.get tab.address.now) with
+                 | Site, address when not (String.equal address "") ->
+                     Some
+                       {
+                         Session.address;
+                         title = R.get tab.title.now;
+                         shown = tab.id = current;
+                       }
+                 | (Site | The_history | The_downloads | The_settings), _ ->
+                     None)
+               (R.get tabs.now)));
+  Window.while_
+    (R.Derived (fun () -> Option.is_some (R.get prompt.now)))
+    (fun () ->
+      Option.iter Prompt.window (R.untrack (fun () -> R.get prompt.now)));
+  App.fork (fun () ->
+      let why =
+        match run heard with
+        | status ->
+            Format.asprintf "The browser's engine stopped: %a."
+              Eio.Process.pp_status status
+        | exception ((Eio.Io _ | Unix.Unix_error _) as why) ->
+            Format.asprintf "The browser's engine did not start: %a." Eio.Exn.pp
+              why
+      in
+      Dialog.tell ~kind:Stop why;
+      App.quit ());
+  App.on_open
+    (List.iter (fun opened ->
+         let address = Opened.address opened in
+         if !sized then visit address else Queue.push address to_visit));
+  View.focus field

@@ -1,0 +1,65 @@
+diff --git a/src/common/platform.h b/src/common/platform.h
+--- a/src/common/platform.h
++++ b/src/common/platform.h
+@@ -35,8 +35,12 @@
+ #    define ANGLE_PLATFORM_NETBSD 1
+ #    define ANGLE_PLATFORM_POSIX 1
+ #    define ANGLE_PLATFORM_BSD 1
++#elif defined(__HAIKU__)
++#    define ANGLE_PLATFORM_HAIKU 1
++#    define ANGLE_PLATFORM_POSIX 1
++#    define ANGLE_PLATFORM_BSD 1
+ #elif defined(__DragonFly__) || defined(__sun) || defined(__GLIBC__) || defined(__GNU__) || \
+-    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
++    defined(__QNX__) || defined(__Fuchsia__)
+ #    define ANGLE_PLATFORM_POSIX 1
+ #else
+ #    error Unsupported platform.
+diff -ru a/src/libANGLE/renderer/gl/RenderbufferGL.cpp b/src/libANGLE/renderer/gl/RenderbufferGL.cpp
+--- a/src/libANGLE/renderer/gl/RenderbufferGL.cpp	2026-12-19 00:30:08.657399080 +0000
++++ b/src/libANGLE/renderer/gl/RenderbufferGL.cpp	2026-12-19 00:30:08.667227262 +0000
+@@ -76,6 +76,15 @@
+ 
+     nativegl::RenderbufferFormat renderbufferFormat =
+         nativegl::GetRenderbufferFormat(functions, features, internalformat);
++#if defined(ANGLE_PLATFORM_HAIKU)
++    // See GenerateTextureFormatCaps: the driver may have fewer samples than are offered.
++    GLint nativeMaxSamples = 0;
++    functions->getIntegerv(GL_MAX_SAMPLES, &nativeMaxSamples);
++    if (nativeMaxSamples < 4)
++    {
++        samples = 0;
++    }
++#endif
+     if (mode == gl::MultisamplingMode::Regular)
+     {
+         ANGLE_GL_TRY_ALWAYS_CHECK(context, functions->renderbufferStorageMultisample(
+diff -ru a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp	2026-12-19 00:30:08.657399080 +0000
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp	2026-12-19 00:30:08.667032053 +0000
+@@ -627,6 +627,15 @@
+     // required formats with up to the value of MAX_SAMPLES multisamples, with the exception of
+     // signed and unsigned integer formats."
+     const gl::InternalFormat &glFormatInfo = gl::GetSizedInternalFormatInfo(internalFormat);
++#if defined(ANGLE_PLATFORM_HAIKU)
++    // Mesa's software and virgl drivers have no multisampling on Haiku. ES 3 needs 4 samples, so they
++    // are offered all the same, and RenderbufferGL leaves them out.
++    if (textureCaps.renderbuffer && !glFormatInfo.isInt() && textureCaps.getMaxSamples() < 4)
++    {
++        textureCaps.sampleCounts.clear();
++        textureCaps.sampleCounts.insert(4);
++    }
++#endif
+     if (textureCaps.renderbuffer && !glFormatInfo.isInt() &&
+         glFormatInfo.isRequiredRenderbufferFormat(gl::Version(3, 0)) &&
+         textureCaps.getMaxSamples() < 4)
+@@ -1136,6 +1145,9 @@
+         functions->hasGLESExtension("GL_EXT_multisampled_render_to_texture"))
+     {
+         caps->maxSamples = std::min(QuerySingleGLInt(functions, GL_MAX_SAMPLES), sampleCountLimit);
++#if defined(ANGLE_PLATFORM_HAIKU)
++        caps->maxSamples = std::max(caps->maxSamples, 4);
++#endif
+     }
+     else
+     {

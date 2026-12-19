@@ -1,0 +1,16 @@
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -15,5 +15,13 @@
+         fix-nvcc-lookup.patch
+ )
+ 
++if(VCPKG_TARGET_IS_HAIKU)
++    # A pthread_t is a pointer on Haiku, which abseil does not expect.
++    vcpkg_replace_string("${SOURCE_PATH}/absl/base/internal/sysinfo.cc" "return static_cast<pid_t>(pthread_self());"
++        "return static_cast<pid_t>(find_thread(nullptr));")
++    vcpkg_replace_string("${SOURCE_PATH}/absl/base/internal/sysinfo.cc" "#include <string.h>"
++        "#include <OS.h>\n#include <string.h>")
++endif()
++
+ 
+ set(ABSL_STATIC_RUNTIME_OPTION "")

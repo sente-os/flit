@@ -1,0 +1,3 @@
+(library
+ (name store)
+ (libraries guitype.haiku logs ptime))

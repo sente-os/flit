@@ -1,0 +1,143 @@
+(* What is being saved and what was, the newest first. *)
+
+open Guitype
+module R = Reactive
+module Protocol = Engine.Protocol
+
+let size bytes =
+  let rec scaled value = function
+    | [ unit_ ] -> Printf.sprintf "%.1f %s" value unit_
+    | unit_ :: larger ->
+        if value < 1024. then Printf.sprintf "%.1f %s" value unit_
+        else scaled (value /. 1024.) larger
+    | [] -> ""
+  in
+  if bytes < 1024 then Printf.sprintf "%d bytes" bytes
+  else scaled (Float.of_int bytes /. 1024.) [ "KiB"; "MiB"; "GiB"; "TiB" ]
+
+let left seconds =
+  if seconds < 60 then Printf.sprintf "%d s left" seconds
+  else if seconds < 3600 then Printf.sprintf "%d min left" (seconds / 60)
+  else Printf.sprintf "%d h %d min left" (seconds / 3600) (seconds mod 3600 / 60)
+
+let says ({ state; got; size = whole; speed; _ } : Protocol.download) =
+  let so_far =
+    match whole with
+    | Some whole -> Printf.sprintf "%s of %s" (size got) (size whole)
+    | None -> size got
+  in
+  match state with
+  | Going ->
+      let pace = if speed > 0 then [ size speed ^ "/s" ] else [] in
+      let rest =
+        match whole with
+        | Some whole when speed > 0 && whole > got ->
+            [ left ((whole - got) / speed) ]
+        | Some _ | None -> []
+      in
+      String.concat ", " ((so_far :: pace) @ rest)
+  | Paused -> so_far ^ ", paused"
+  | Done -> size got
+  | Stopped -> "Stopped"
+  | Failed -> "Failed"
+
+let part ({ got; size; _ } : Protocol.download) =
+  match size with
+  | Some size when size > 0 -> Float.of_int got /. Float.of_int size
+  | Some _ | None -> 0.
+
+let shown path = function
+  | Ok () -> ()
+  | Error error ->
+      App.fork (fun () ->
+          Dialog.tell ~kind:Warning
+            (Printf.sprintf "%s cannot be shown: %s" (Filename.basename path)
+               (Files.error_to_string error)))
+
+(* What a download's first button does: none has more than two to do. *)
+let first ({ state; resumes; retries; _ } : Protocol.download) =
+  match state with
+  | Going -> ("Pause", resumes)
+  | Paused -> ("Resume", true)
+  | Done -> ("Show in folder", true)
+  | Stopped | Failed -> ("Try again", retries)
+
+let row ~on_steer download =
+  let now () : Protocol.download = R.get download in
+  let is_open () =
+    match (now ()).state with
+    | Going | Paused -> true
+    | Done | Stopped | Failed -> false
+  in
+  let press () =
+    let download = now () in
+    let steer how = on_steer download.number how in
+    match download.state with
+    | Going -> steer Protocol.Pause
+    | Paused -> steer Protocol.Resume
+    | Done -> shown download.path (Files.reveal download.path)
+    | Stopped | Failed -> steer Protocol.Retry
+  in
+  let end_ () =
+    on_steer (now ()).number
+      (if is_open () then Protocol.Cancel else Protocol.Forget)
+  in
+  let file = (R.untrack now).path in
+  <Row>
+    (* Made anew once it is saved: only then has the file its type. *)
+    <Match value=(is_open ())>
+      (fun _ -> <Icon size=32. source=(File file) />)
+    </Match>
+    <Column spacing=No_spacing>
+      <Label truncate=true>(Filename.basename file)</Label>
+      <Show when_=(is_open ())>
+        (fun () -> <Progress value=(part (now ())) />)
+      </Show>
+      (Own_page.muted (R.Derived (fun () -> says (now ()))))
+    </Column>
+    (Own_page.control
+       <Button enabled=(snd (first (now ()))) on_click=press>
+         (fst (first (now ())))
+       </Button>)
+    (Own_page.control
+       <Button on_click=end_>(if is_open () then "Stop" else "Remove")</Button>)
+  </Row>
+
+let make ~downloads ~on_steer () =
+  let finished (download : Protocol.download) =
+    match download.state with
+    | Going | Paused -> false
+    | Done | Stopped | Failed -> true
+  in
+  let some_finished () = List.exists finished (R.get downloads) in
+  let clear () =
+    List.iter
+      (fun (download : Protocol.download) ->
+        if finished download then on_steer download.number Protocol.Forget)
+      (R.get downloads)
+  in
+  Own_page.make ~title:"Downloads"
+    ~tools:
+      [
+        Own_page.control
+          <Button enabled=(some_finished ()) on_click=clear>
+            "Clear list"
+          </Button>;
+      ]
+    [
+      <Show when_=(List.is_empty (R.get downloads))>
+        (fun () ->
+          Own_page.card
+            [
+              Own_page.muted
+                (R.Const "The files you save from the web are listed here.");
+            ])
+      </Show>;
+      <For
+        spacing=(Ems 0.75)
+        key=(fun (download : Protocol.download) ->
+              Int.to_string download.number)
+        each=(R.get downloads)>
+        (fun download -> Own_page.card [ row ~on_steer download ])
+      </For>;
+    ]

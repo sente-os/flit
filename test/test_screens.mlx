@@ -1,0 +1,590 @@
+(* The browser on an engine that is not there, used as a person would. *)
+
+open Guitype
+module Protocol = Engine.Protocol
+module Browser = Flit_screens.Browser
+module Settings = Flit_screens.Settings
+
+type browser = {
+  screen : Headless.t;
+  hears : Protocol.event -> unit;
+  notices : string list ref;  (** The notifications shown, newest first. *)
+}
+
+let today = Option.value (Ptime.of_date (2026, 12, 19)) ~default:Ptime.epoch
+
+let rec remove path =
+  if Sys.is_directory path then (
+    Array.iter
+      (fun name -> remove (Filename.concat path name))
+      (Sys.readdir path);
+    Sys.rmdir path)
+  else Sys.remove path
+
+let in_folder f =
+  let folder = Filename.temp_dir "flit" "screens" in
+  Fun.protect ~finally:(fun () -> remove folder) (fun () -> f folder)
+
+let open_in folder f =
+  let told = ref [] and hears = ref ignore and notices = ref [] in
+  let engine =
+    {
+      Browser.send = (fun line -> told := line :: !told);
+      run =
+        (fun heard ->
+          hears := heard;
+          Eio.Fiber.await_cancel ());
+    }
+  in
+  Headless.run
+    (Browser.make ~app:"application/x-vnd.sente-flit-test" ~engine
+       ~notify:(fun ~id:_ ~title ~opens:_ text ->
+         notices := (title ^ ": " ^ text) :: !notices)
+       ~now:(fun () -> today)
+       ~icons:folder ~settings:folder ~cache:folder)
+    (fun screen ->
+      Headless.live screen (Resized (800, 600, 1.));
+      let browser =
+        {
+          screen;
+          notices;
+          hears =
+            (fun event ->
+              !hears event;
+              Headless.settle screen);
+        }
+      in
+      f browser (fun () ->
+          let lines = List.rev !told in
+          told := [];
+          lines))
+
+let test name f =
+  Alcotest.test_case name `Quick (fun () ->
+      Eio_main.run @@ fun _env ->
+      in_folder @@ fun folder -> open_in folder f)
+
+let has t text =
+  let screen = Headless.screen t.screen in
+  let long = String.length text in
+  let rec at i =
+    i + long <= String.length screen
+    && (String.equal (String.sub screen i long) text || at (i + 1))
+  in
+  at 0
+
+let shows t text =
+  if not (has t text) then
+    Alcotest.failf "%S is not in:\n%s" text (Headless.screen t.screen)
+
+let hides t text =
+  if has t text then
+    Alcotest.failf "%S is in:\n%s" text (Headless.screen t.screen)
+
+let tells what told expected =
+  Alcotest.(check (list string))
+    what
+    (List.map Protocol.line expected)
+    (told ())
+
+let press t = Headless.press t.screen
+let shortcut t = Headless.shortcut t.screen
+let site n = Printf.sprintf "https://%s.org/" n
+
+(* Goes to the address in the tab shown, as typing it does. *)
+let go t address =
+  Headless.edit t.screen address;
+  Headless.key t.screen Enter
+
+(* As the engine tells of a page that has come. *)
+let comes t tab name =
+  t.hears (Address (tab, site name));
+  t.hears (Title (tab, String.capitalize_ascii name))
+
+(* Three tabs at a, b and c, the last one shown. *)
+let three t told =
+  go t (site "a");
+  comes t 1 "a";
+  List.iter
+    (fun (tab, name) ->
+      press t "New tab";
+      go t (site name);
+      comes t tab name)
+    [ (2, "b"); (3, "c") ];
+  ignore (told () : string list)
+
+let size : Protocol.size = { width = 800; height = 600; scale = 1. }
+let shown_now tab : Protocol.command list = [ Size (tab, size); Show tab ]
+
+let starts =
+  test "the engine is told how to work, then of a tab" (fun t told ->
+      shows t {|window "New tab"|};
+      match told () with
+      | icons :: rest ->
+          Alcotest.(check bool)
+            "where icons go" true
+            (String.starts_with ~prefix:"icons " icons);
+          tells "the rest"
+            (fun () -> rest)
+            (Settings.commands Settings.standard
+            @ (New (1, Ordinary) :: shown_now 1))
+      | [] -> Alcotest.fail "nothing was told")
+
+let opens =
+  test "an address typed is opened" (fun t told ->
+      ignore (told () : string list);
+      go t "  ";
+      tells "nothing typed" told [];
+      go t " haiku os ";
+      tells "what is typed, trimmed" told [ Open (1, "haiku os") ];
+      comes t 1 "a";
+      shows t {|window "A"|};
+      shows t {|query "https://a.org/"|};
+      Headless.edit t.screen "half";
+      t.hears (Title (1, "Again"));
+      shows t {|query "half"|})
+
+let turns_back =
+  test "Back and Forward follow the tab's history" (fun t told ->
+      comes t 1 "a";
+      shows t {|button "Back" disabled|};
+      t.hears (History (1, { back = true; forward = false }));
+      ignore (told () : string list);
+      hides t {|button "Back" disabled|};
+      shows t {|button "Forward" disabled|};
+      press t "Back";
+      tells "back" told [ Go (1, -1) ];
+      press t "Reload";
+      tells "reload" told [ Reload 1 ];
+      t.hears (Loading (1, true));
+      press t "Reload";
+      tells "stop, while it loads" told [ Stop 1 ])
+
+let turns_tabs =
+  test "tabs are turned, closed and reopened" (fun t told ->
+      three t told;
+      shortcut t "Alt+Shift+Right";
+      shows t {|window "A"|};
+      tells "round to the first" told (Hide 3 :: shown_now 1);
+      shortcut t "Alt+Shift+Left";
+      shows t {|window "C"|};
+      shortcut t "Alt+Shift+Left";
+      shows t {|window "B"|};
+      ignore (told () : string list);
+      shortcut t "Alt+W";
+      shows t {|window "C"|};
+      hides t {|"B"|};
+      tells "closed, and the next shown" told (Close 2 :: Hide 2 :: shown_now 3);
+      press t "Reopen closed tab";
+      tells "reopened" told
+        ((Protocol.New (4, Ordinary) :: Hide 3 :: shown_now 4)
+        @ [ Open (4, site "b") ]);
+      shows t {|item "Reopen closed tab" disabled|})
+
+let page_opens =
+  test "a page opens tabs, behind or in front" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      ignore (told () : string list);
+      t.hears (Opened (-1, false));
+      t.hears (Title (-1, "Behind"));
+      shows t {|window "A"|};
+      tells "nothing to do for one behind" told [];
+      t.hears (Opened (-2, true));
+      t.hears (Title (-2, "In front"));
+      shows t {|window "In front"|};
+      t.hears (Closed (-2));
+      hides t "In front";
+      t.hears (Title (99, "Nobody's"));
+      hides t "Nobody's")
+
+let finds =
+  test "text is found in a page" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      ignore (told () : string list);
+      press t "Find in page…";
+      shows t {|button "Next" disabled|};
+      press t "Done";
+      hides t {|button "Next"|};
+      tells "ended" told [ Find_end 1 ])
+
+let asked_behind =
+  test "a page behind asks once it is looked at" (fun t told ->
+      three t told;
+      t.hears (Alert (1, "Hello"));
+      hides t "Hello";
+      shortcut t "Alt+Shift+Right";
+      shows t "a.org says:";
+      shows t "Hello";
+      ignore (told () : string list);
+      press t "OK";
+      tells "answered" told [ Alerted 1 ])
+
+let confirms =
+  test "a page is told what was answered" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      ignore (told () : string list);
+      t.hears (Confirm (1, "Sure?"));
+      press t "Cancel";
+      t.hears (Confirm (1, "Sure?"));
+      press t "OK";
+      tells "no, then yes" told [ Confirmed (1, false); Confirmed (1, true) ];
+      t.hears (Permission (1, 7, Camera, site "a"));
+      shows t "a.org wants to use your camera.";
+      press t "Allow once";
+      tells "allowed" told [ Permit (1, 7, Once) ];
+      t.hears (Permission (1, 8, Microphone, "null"));
+      shows t "This page wants to use your microphone.";
+      press t "Not now";
+      tells "not now" told [ Permit (1, 8, Later) ];
+      t.hears (Leave (1, 9));
+      press t "Stay";
+      tells "stays" told [ Answer (1, 9, false) ];
+      t.hears (Outside (1, 10, "Mail"));
+      shows t "a.org wants to open Mail.";
+      press t "Open";
+      tells "opened" told [ Answer (1, 10, true) ])
+
+let prompts =
+  test "a page is told what was typed for it" (fun t told ->
+      go t (site "a");
+      ignore (told () : string list);
+      t.hears (Prompt (1, { text = "Name?"; default = "Anna" }));
+      shows t {|window "Question"|};
+      shows t "Anna";
+      press t "OK";
+      tells "as it was" told [ Prompted (1, Some "Anna") ];
+      hides t {|window "Question"|};
+      t.hears (Prompt (1, { text = "Name?"; default = "" }));
+      shortcut t "Escape";
+      tells "cancelled" told [ Prompted (1, None) ])
+
+let menus =
+  test "a link's menu" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      ignore (told () : string list);
+      let on_link : Protocol.pressed =
+        {
+          editable = false;
+          link = Some (site "b");
+          image = None;
+          selection = None;
+        }
+      in
+      t.hears (Menu (1, on_link));
+      shows t "Copy link address";
+      hides t "Paste";
+      press t "Open link in new tab";
+      tells "in a tab of its own" told
+        ((Protocol.New (2, Ordinary) :: Hide 1 :: shown_now 2)
+        @ [ Open (2, site "b") ]);
+      t.hears (Menu (2, { on_link with link = None; editable = true }));
+      hides t "Copy link address";
+      press t "Paste";
+      tells "pasted" told [ Edit (2, Paste) ])
+
+let chooses =
+  test "an item is chosen from a page's list" (fun t told ->
+      ignore (told () : string list);
+      t.hears
+        (Choose
+           ( 1,
+             3,
+             [
+               [
+                 { item = 0; selected = true; label = "Red" };
+                 { item = 4; selected = false; label = "Blue" };
+               ];
+             ] ));
+      shows t "✓ Red";
+      press t "Blue";
+      tells "chosen" told [ Chosen (1, 3, Some 4) ])
+
+let stops_working =
+  test "a page that stops says so" (fun t _told ->
+      go t (site "a");
+      t.hears (Crashed (1, true));
+      shows t "This page stopped working";
+      t.hears (Crashed (1, false));
+      hides t "This page stopped working")
+
+let notices =
+  test "a site's notification says whose it is" (fun t _told ->
+      t.hears
+        (Notice (1, { title = "Mail"; text = "From Anna"; site = site "a" }));
+      t.hears (Notice (2, { title = "Mail"; text = ""; site = site "a" }));
+      Alcotest.(check (list string))
+        "shown"
+        [ "Mail: a.org"; "Mail: From Anna\na.org" ]
+        !(t.notices))
+
+let fills =
+  test "a video has the whole screen until it is left" (fun t told ->
+      go t (site "a");
+      ignore (told () : string list);
+      t.hears (Fill (1, true));
+      shows t {|window "Flit"|};
+      ignore (told () : string list);
+      shortcut t "Escape";
+      hides t {|window "Flit"|};
+      tells "left" told [ Unfill 1; Filled (1, false); Size (1, size) ];
+      press t "New tab";
+      ignore (told () : string list);
+      t.hears (Fill (1, true));
+      hides t {|window "Flit"|};
+      tells "refused behind" told [ Unfill 1; Filled (1, false) ])
+
+let download number state : Protocol.download =
+  {
+    number;
+    state;
+    got = 500_000;
+    size = Some 1_000_000;
+    speed = 100_000;
+    resumes = true;
+    retries = true;
+    path = Printf.sprintf "/nowhere/%d.zip" number;
+  }
+
+let downloads =
+  test "downloads are listed and steered" (fun t told ->
+      press t "Downloads";
+      shows t {|window "Downloads"|};
+      shows t "The files you save from the web are listed here.";
+      shows t {|button "Clear list" disabled|};
+      t.hears (Downloading (download 1 Going));
+      hides t "The files you save from the web are listed here.";
+      shows t "1.zip";
+      t.hears (Downloading (download 1 Failed));
+      t.hears (Downloading (download 2 Going));
+      Alcotest.(check (list string))
+        "told of once it failed"
+        [ "Download failed: 1.zip" ]
+        !(t.notices);
+      ignore (told () : string list);
+      press t "Clear list";
+      tells "those that ended alone" told [ Steer (1, Forget) ];
+      t.hears (Forgotten 1);
+      hides t "1.zip";
+      shows t "2.zip")
+
+let saves =
+  test "a download goes where it is told" (fun t told ->
+      ignore (told () : string list);
+      t.hears (Where (5, "file.zip"));
+      Headless.choose_files t.screen [ "/nowhere/file.zip" ];
+      tells "asked" told [ Place (5, Some "/nowhere/file.zip") ];
+      t.hears (Where (6, "file.zip"));
+      Headless.choose_files t.screen [];
+      tells "cancelled" told [ Place (6, None) ])
+
+let settings =
+  test "a setting changed is told, and no other" (fun t told ->
+      press t "Settings…";
+      shows t {|window "Settings"|};
+      ignore (told () : string list);
+      Headless.select t.screen "Ecosia";
+      tells "the search engine" told [ Search_with "Ecosia" ];
+      Headless.select t.screen "Dark";
+      tells "colours" told [ Set (Colours Dark) ];
+      press t "Settings…";
+      tells "one tab has them" told (shown_now 2))
+
+(* A view by itself: what is in a card cannot be pressed without a screen, as the
+   card is pressed in its place. *)
+let alone name view f =
+  Alcotest.test_case name `Quick (fun () ->
+      Eio_main.run @@ fun _env ->
+      Headless.run
+        (fun () ->
+          <Window title="Test" on_close=(fun () -> ())>(view ())</Window>)
+        f)
+
+let steers =
+  let now, set = Reactive.create_signal (download 1 Going) in
+  let steered = ref [] in
+  alone "a download's buttons steer it"
+    (fun () ->
+      Flit_screens.Downloads_page.row
+        ~on_steer:(fun number how -> steered := (number, how) :: !steered)
+        now)
+    (fun screen ->
+      let pressing state button how =
+        Reactive.set set (download 1 state);
+        Headless.settle screen;
+        steered := [];
+        Headless.press screen button;
+        Alcotest.(check (list string))
+          button
+          [ Protocol.line (Steer (1, how)) ]
+          (List.map
+             (fun (number, how) -> Protocol.line (Steer (number, how)))
+             !steered)
+      in
+      pressing Going "Pause" Pause;
+      pressing Going "Stop" Cancel;
+      pressing Paused "Resume" Resume;
+      pressing Failed "Try again" Retry;
+      pressing Stopped "Try again" Retry;
+      pressing Failed "Remove" Forget;
+      pressing Done "Remove" Forget)
+
+let clears =
+  let cleared = ref 0 in
+  alone "nothing is cleared before it is confirmed"
+    (fun () ->
+      <Button
+        on_click=(fun () ->
+                     Settings.clear
+                       ~on_clear:(fun (_ : Settings.cleared) -> incr cleared)
+                       (Settings.Answers, "Answers", "Sites will ask again."))>
+        "Ask"
+      </Button>)
+    (fun screen ->
+      Headless.press screen "Ask";
+      Headless.press screen "Cancel";
+      Alcotest.(check int) "kept" 0 !cleared;
+      Headless.press screen "Ask";
+      Headless.press screen "Clear";
+      Alcotest.(check int) "cleared" 1 !cleared)
+
+let visit at address title : Store.History.page =
+  { path = "/nowhere/" ^ title; address; title; count = 1; at }
+
+let history =
+  let kept =
+    [ visit today (site "a") "Apples"; visit Ptime.epoch (site "b") "Pears" ]
+  in
+  let visits, set = Reactive.create_signal kept in
+  let opened = ref [] in
+  alone "the history is sought, opened and forgotten"
+    (fun () ->
+      Flit_screens.History_page.make
+        ~now:(fun () -> today)
+        ~visits
+        ~icon:(fun _ -> None)
+        ~on_open:(fun address -> opened := address :: !opened)
+        ~on_forget:(fun () -> Reactive.set set [])
+        ())
+    (fun screen ->
+      let t = { screen; hears = ignore; notices = ref [] } in
+      shows t "Today";
+      shows t "Apples";
+      shows t "Pears";
+      Headless.press_at screen ~x:0.5 ~y:0.5;
+      Alcotest.(check (list string)) "opened" [ site "a" ] !opened;
+      Headless.edit screen "pear";
+      hides t "Apples";
+      shows t "Pears";
+      Headless.edit screen "plum";
+      shows t "No page you visited has these words";
+      Headless.edit screen "";
+      press t "Clear history…";
+      press t "Cancel";
+      shows t "Apples";
+      press t "Clear history…";
+      press t "Clear history";
+      shows t "The pages you visit are listed here.")
+
+let drags =
+  let moved = ref [] and selected = ref [] in
+  alone "a tab is dragged past another"
+    (fun () ->
+      Flit_screens.Tab_bar.make
+        ~tabs:
+          (Const
+             (List.map
+                (fun value : Flit_screens.Tab_bar.tab ->
+                  {
+                    value;
+                    title = Int.to_string value;
+                    icon = None;
+                    sound = Silent;
+                  })
+                [ 1; 2; 3 ]))
+        ~selected:(Const (Int.equal 1))
+        ~on_select:(fun tab -> selected := tab :: !selected)
+        ~on_move:(fun tab place -> moved := (tab, place) :: !moved)
+        ~on_close:ignore ~on_mute:ignore ~on_add:ignore ())
+    (fun screen ->
+      let at what x = Headless.point_at screen what ~x ~y:15. in
+      at Pressed 5.;
+      at Dragged 7.;
+      at Released 7.;
+      Alcotest.(check (list int)) "pressed" [ 1 ] !selected;
+      Alcotest.(check (list (pair int int))) "a hand that shakes" [] !moved;
+      at Pressed 5.;
+      at Dragged 75.;
+      at Released 75.;
+      Alcotest.(check (option (pair int int)))
+        "dragged to the end"
+        (Some (1, 2))
+        (List.nth_opt !moved 0))
+
+let last_time =
+  Alcotest.test_case "last time's tabs are there, loaded once looked at" `Quick
+    (fun () ->
+      Eio_main.run @@ fun _env ->
+      in_folder @@ fun folder ->
+      let flit = Filename.concat folder "Flit" in
+      Sys.mkdir flit 0o700;
+      let file = Filename.concat flit "settings" in
+      Settings.write file { Settings.standard with start = Last_tabs };
+      (* Haiku's format, which other systems do not write. *)
+      if not (Sys.file_exists file) then Alcotest.skip ();
+      Store.Session.write
+        (Filename.concat flit "tabs")
+        [
+          { address = site "a"; title = "A"; shown = false };
+          { address = site "b"; title = "B"; shown = true };
+        ];
+      open_in folder @@ fun t told ->
+      shows t {|window "B"|};
+      let opened () =
+        List.filter (String.starts_with ~prefix:"open ") (told ())
+      in
+      tells "the one shown alone" opened [ Open (2, site "b") ];
+      shortcut t "Alt+Shift+Left";
+      tells "the other, looked at" opened [ Open (1, site "a") ])
+
+let own_pages =
+  test "an address opened from a page of Flit's own replaces it" (fun t told ->
+      press t "Settings…";
+      ignore (told () : string list);
+      go t (site "a");
+      hides t {|window "Settings"|};
+      tells "the engine has the tab now" told
+        ((Protocol.New (2, Ordinary) :: shown_now 2) @ [ Open (2, site "a") ]))
+
+let () =
+  Alcotest.run "screens"
+    [
+      ( "tabs",
+        [
+          starts;
+          opens;
+          turns_back;
+          turns_tabs;
+          page_opens;
+          own_pages;
+          fills;
+          drags;
+          last_time;
+        ] );
+      ( "pages",
+        [
+          finds;
+          asked_behind;
+          confirms;
+          prompts;
+          menus;
+          chooses;
+          stops_working;
+          notices;
+        ] );
+      ("downloads", [ downloads; steers; saves ]);
+      ("settings", [ settings; clears; history ]);
+    ]

@@ -1,0 +1,20 @@
+(tests
+ (names test_protocol test_store)
+ (modules test_protocol test_store)
+ (libraries engine store guitype ptime alcotest))
+
+(test
+ (name test_kept)
+ (enabled_if
+  (= %{system} beos))
+ (modules test_kept)
+ (libraries store guitype guitype.haiku ptime alcotest))
+
+; The window, on a screen that is text.
+
+(test
+ (name test_screens)
+ (modules test_screens)
+ (libraries engine store flit_screens guitype eio eio_main ptime alcotest)
+ (preprocess
+  (pps ppx_guitype)))

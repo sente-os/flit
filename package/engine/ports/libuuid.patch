@@ -1,0 +1,12 @@
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -14,4 +14,8 @@
+     "${CMAKE_CURRENT_LIST_DIR}/unofficial-libuuid-config.cmake.in"
+     DESTINATION "${SOURCE_PATH}"
+ )
++if(VCPKG_TARGET_IS_HAIKU)
++    # What it asks of Linux's kernel it asks under __linux__ already.
++    vcpkg_replace_string("${SOURCE_PATH}/randutils.c" "#include <sys/syscall.h>" "")
++endif()
+ 
+ vcpkg_cmake_configure(
