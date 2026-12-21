@@ -26,7 +26,8 @@ let commands () =
   is "set zoom 110" (Set (Standard_zoom 110));
   is "set microphone 0" (Set (May_ask (Microphone, false)));
   is "clear sites" (Clear Site_data);
-  is "go 1 -1" (Go (1, -1))
+  is "go 1 -1" (Go (1, -1));
+  is "refetch 1" (Refetch 1)
 
 let events () =
   let heard line (expected : Protocol.event option) =
@@ -119,6 +120,22 @@ let questions () =
         } ->
         String.equal path "/boot/home/a b"
     | _ -> false);
+  heard "connection 2 encrypted https://a.org" (function
+    | Connection (2, { safety = Encrypted; origin = "https://a.org" }) -> true
+    | _ -> false);
+  heard "allowed 2 always once later" (function
+    | Allowed (2, { camera = Always; microphone = Once; notifications = Later })
+      ->
+        true
+    | _ -> false);
+  is "let 2 camera never https://a.org"
+    (Let (2, Camera, Never, "https://a.org"));
+  heard "connection 2 plain http://a.org" (function
+    | Connection (2, { safety = Plain; origin = "http://a.org" }) -> true
+    | _ -> false);
+  heard "connection 2 unknown " (function
+    | Connection (2, { safety = Unknown; origin = "" }) -> true
+    | _ -> false);
   heard "fill 2 1" (function Fill (2, true) -> true | _ -> false);
   heard "sound 2 muted" (function Sound (2, Muted) -> true | _ -> false);
   heard "permission 2 5 camera https://a.org" (function
@@ -134,7 +151,10 @@ let questions () =
     Alcotest.(check bool) line true (Option.is_none (Protocol.event line))
   in
   unheard "permission 2 5 bluetooth https://a.org";
-  unheard "sound 2 loud"
+  unheard "allowed 2 always once";
+  unheard "allowed 2 always once perhaps";
+  unheard "sound 2 loud";
+  unheard "connection 2 safe https://a.org"
 
 let the_pointer () =
   let buttons, pressed =

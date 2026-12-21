@@ -17,10 +17,6 @@ let held value =
 (* Navigator's arrows, in ems: the toolbar's other buttons are as large. *)
 let as_an_arrow = 2.6
 
-(* The room round the toolbar's buttons and its address. An icon has room of
-   its own in its button, so the buttons need none beside them. *)
-let bar = Guitype.Ems (1. /. 3.)
-
 (* What a tab shows: a site, or a page of the browser's own. *)
 type shows = Site | The_history | The_downloads | The_settings
 
@@ -29,6 +25,8 @@ type tab = {
   title : string held;
   address : string held;
   typed : string option held;
+  connection : Protocol.connection held;
+  allowed : Protocol.allowed held;
   loading : bool held;
   history : Protocol.history held;
   frame : Live.frame option held;
@@ -73,6 +71,10 @@ let new_tab ?(known = false) id =
     title = held "";
     address = held "";
     typed = held None;
+    connection = held { Protocol.safety = Unknown; origin = "" };
+    allowed =
+      held
+        { Protocol.camera = Later; microphone = Later; notifications = Later };
     loading = held false;
     history = held { Protocol.back = false; forward = false };
     frame = held None;
@@ -102,6 +104,17 @@ let icon_on tab : Drawing.icon option =
   | The_downloads -> Some (Type "application/x-vnd.be-directory")
   | The_settings -> Some (File Sys.executable_name)
 
+(* What is known of the last page is not said of what was typed since, whose
+   page has not come. *)
+let safety tab : Protocol.safety =
+  match (R.get tab.shows.now, R.get tab.typed.now) with
+  | (The_history | The_downloads | The_settings), _ | Site, Some _ -> Unknown
+  | Site, None ->
+      let { Protocol.safety; origin } = R.get tab.connection.now in
+      if String.starts_with ~prefix:(origin ^ "/") (R.get tab.address.now) then
+        safety
+      else Unknown
+
 let has_nothing tab = String.equal (R.get tab.address.now) ""
 
 (* Who a page's question is from: a page may write anything in it. *)
@@ -120,7 +133,10 @@ type engine = {
   run : (Protocol.event -> unit) -> Eio.Process.exit_status;
 }
 
-type tool = Back | Forward | Reload | Star | Tabs
+(* What the address bar lists: what may be meant by the text typed, or every
+   other tab. *)
+type listing = Nothing | Meanings | Other_tabs
+type tool = Back | Forward | Reload
 
 (* What the menu's own submenus have. *)
 type place = All | Keep_this | Page of string
@@ -142,13 +158,16 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
   let window = pane () and whole = pane () in
   let fills = held Nobody in
   let downloads = held [] in
-  let searching = held false in
   let scale = ref 1. and buttons = ref Protocol.no_buttons in
   let sized = ref false in
   (* What was asked for before the engine was told how Flit is to work. *)
   let to_visit = Queue.create () in
   let closed = held [] in
   let search = held None in
+  let listing = held Nothing in
+  (* Whether the site's card is shown. *)
+  let telling = held false in
+  let page_has_keys = ref false in
   let within parent name =
     let path = Filename.concat parent name in
     (match Sys.mkdir path 0o700 with
@@ -238,6 +257,10 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     let tab = R.get current.now in
     Option.iter (fun size -> tell (Size (tab.id, size))) window.size
   in
+  let end_suggesting () =
+    listing.set Nothing;
+    telling.set false
+  in
   let end_search () =
     if Option.is_some (R.get search.now) then (
       search.set None;
@@ -257,6 +280,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
   in
   let select tab =
     end_search ();
+    end_suggesting ();
     (match R.get fills.now with
     | The_page id when id <> tab.id -> unfill ()
     | The_page _ | The_person | Nobody -> ());
@@ -275,6 +299,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     if is_current tab then App.fork question else Queue.push question tab.asks
   in
   let open_ tab address =
+    end_suggesting ();
     tab.typed.set None;
     tab.address.set address;
     tab.shows.set Site;
@@ -352,8 +377,16 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     | Some _, Some _ | Some _, None | None, _ -> ()
   in
 
-  let go pages () = tell (Go ((R.get current.now).id, pages)) in
+  let go pages () =
+    end_suggesting ();
+    tell (Go ((R.get current.now).id, pages))
+  in
+  let refetch () =
+    end_suggesting ();
+    tell (Refetch (R.get current.now).id)
+  in
   let reload () =
+    end_suggesting ();
     let tab = R.get current.now in
     tell (if R.get tab.loading.now then Stop tab.id else Reload tab.id)
   in
@@ -394,8 +427,6 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     | Back -> go (-1) ()
     | Forward -> go 1 ()
     | Reload -> reload ()
-    | Star -> star ()
-    | Tabs -> searching.set true
   in
 
   let grant tab = function
@@ -513,6 +544,9 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     | Ready -> ()
     | Title (id, title) -> on id (fun tab -> tab.title.set title)
     | Address (id, address) -> on id (fun tab -> tab.address.set address)
+    | Connection (id, connection) ->
+        on id (fun tab -> tab.connection.set connection)
+    | Allowed (id, allowed) -> on id (fun tab -> tab.allowed.set allowed)
     | Loading (id, loading) -> on id (fun tab -> tab.loading.set loading)
     | History (id, history) -> on id (fun tab -> tab.history.set history)
     | Cursor (id, cursor) -> on id (fun tab -> tab.cursor.set cursor)
@@ -674,9 +708,13 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
         match Queue.take_opt pane.waiting with
         | Some { owner = Some id; frame = _ } -> tell (Shown id)
         | Some { owner = None; frame = _ } | None -> ())
+    | Key_down (Function 5, _, _) -> reload ()
     | Key_down (Function 11, _, _) -> toggle_whole ()
     | ( Focused _ | Moved _ | Pressed _ | Released _ | Scrolled _ | Key_down _
       | Key_up _ | Left ) as event ->
+        (match event with
+        | Focused focused -> page_has_keys := focused
+        | _ -> ());
         let after, line =
           Protocol.input (R.get current.now).id ~scale:!scale !buttons event
         in
@@ -698,26 +736,146 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     let tab = R.get current.now in
     Option.value (R.get tab.typed.now) ~default:(R.get tab.address.now)
   in
+  let suggested =
+    R.create_memo (fun () ->
+        let others =
+          List.filter_map
+            (fun tab ->
+              match R.get tab.shows.now with
+              | _ when is_current tab -> None
+              | Site when has_nothing tab -> None
+              | Site | The_history | The_downloads | The_settings ->
+                  Some
+                    {
+                      Seek.id = tab.id;
+                      title = name tab;
+                      address = R.get tab.address.now;
+                    })
+            (R.get tabs.now)
+        in
+        let known = List.map (fun place -> Suggestions.Known place) in
+        match (R.get listing.now, String.trim (text ())) with
+        | Nothing, _ | Meanings, "" -> []
+        | Other_tabs, _ -> known (List.map (fun tab -> Seek.Tab tab) others)
+        | Meanings, typed ->
+            Typed typed
+            :: known
+                 (Seek.suggest typed ~tabs:others
+                    ~bookmarks:(R.get bookmarks.now) ~visits:(R.get visits.now)))
+  in
+  let open_typed address =
+    open_ (R.get current.now) address;
+    View.focus page
+  in
+  let open_row : Suggestions.row -> unit = function
+    | Typed text -> open_typed text
+    | Known (Tab { id; _ }) ->
+        (R.get current.now).typed.set None;
+        Option.iter select (find id);
+        View.focus page
+    | Known ((Bookmark _ | Visit _) as place) -> open_typed (Seek.address place)
+  in
+  let star_in_field =
+    let draw starred (size : Drawing.size) =
+      let frame : Drawing.rect =
+        { left = 0.; top = 0.; right = size.width; bottom = size.height }
+      in
+      let aside = Float.round (size.em *. 0.25) in
+      let radius = size.width *. 3. /. 8. in
+      let middle : Drawing.point =
+        {
+          x = (size.width /. 2.) +. aside;
+          y =
+            (size.height /. 2.)
+            +. (radius *. (1. -. Float.cos (Float.pi /. 5.)) /. 2.);
+        }
+      in
+      Look.star ~filled:starred ~radius middle @ [ Drawing.area frame () ]
+    in
+    Canvas.make ~width:(R.Const Look.in_field)
+      ~height:(R.Const (fun (_ : Drawing.size) -> Look.in_field))
+      ~grows:(R.Const Canvas.Fixed)
+      ~draw:(R.Derived (fun () -> draw (starred ())))
+      ~on_press:star
+      ~tip:(fun () -> "Bookmark")
+      ()
+  in
+  let flit = Icon.File Sys.executable_name in
+  let picture () =
+    let tab = R.get current.now in
+    match R.get tab.typed.now with
+    | Some _ -> Search_panel.Icon flit
+    | None ->
+        Site_card.picture ~safety:(safety tab)
+          (Option.value (icon_on tab) ~default:flit)
+  in
+  (* Of an address half typed, or of none, there is nothing to tell. *)
+  let tells_of tab =
+    Option.is_none (R.get tab.typed.now) && not (has_nothing tab)
+  in
+  (* At the end of its room, as the address bar brings as much of its own. *)
+  let line_before_field =
+    let draw ({ width; height; em; _ } : Drawing.size) =
+      [
+        Drawing.fill
+          (Mixed (Panel, Panel_text, 0.25))
+          (Drawing.rounded
+             {
+               left = width -. 1.;
+               top = Float.round (em *. 0.6);
+               right = width;
+               bottom = height -. Float.round (em *. 0.6);
+             });
+      ]
+    in
+    Canvas.make ~width:(R.Const Look.before_line)
+      ~height:(R.Const (fun (_ : Drawing.size) -> Look.toolbar_tall))
+      ~grows:(R.Const Canvas.Fixed) ~draw:(R.Const draw) ()
+  in
   let field =
-    <Search_field
+    <Search_bar
+      height=Look.toolbar_tall
+      style={ Search_panel.compact with panel_outline = None }
+      picture=(picture ())
       hint="Search or enter address"
-      text=(text ())
-      on_change=(fun text -> (R.get current.now).typed.set (Some text))
-      on_key=(function
-               | Enter ->
-                   let tab = R.get current.now in
-                   let text = String.trim (text ()) in
-                   if not (String.equal text "") then (
-                     open_ tab text;
-                     View.focus page)
-               | Left | Right | Up | Down | Page_up | Page_down | Home | End
-               | Escape | Backspace | Delete | Char _ | Command _ ->
-                   ())
+      after=star_in_field
+      query=(text ())
+      on_query=(fun text ->
+                 telling.set false;
+                 (R.get current.now).typed.set (Some text);
+                 listing.set Meanings)
+      items=(List.map
+               (Suggestions.item ~icon:icon_of ~engine:(R.get chosen.now).engine)
+               (R.get suggested))
+      same=Suggestions.same
+      detail_cut=Drawing.Middle
+      list_height=Look.list_tall
+      on_open=open_row
+      on_unfold=(fun () -> listing.set Other_tabs)
+      on_enter=(fun () ->
+                 match String.trim (text ()) with
+                 | "" -> ()
+                 | text -> open_typed text)
+      on_press=(fun () -> telling.set false)
+      on_picture=(fun () ->
+                   let told = R.get telling.now in
+                   end_suggesting ();
+                   if tells_of (R.get current.now) then telling.set (not told)
+                   else listing.set Other_tabs)
+      picture_tip=(let tab = R.get current.now in
+                   if tells_of tab then Site_card.tip (safety tab)
+                   else "Open tabs")
+      on_dismiss=end_suggesting
     />
   in
   let add () =
     add ();
     View.focus field
+  in
+  let list_tabs () =
+    telling.set false;
+    View.focus field;
+    listing.set Other_tabs
   in
   let history () = R.get (R.get current.now).history.now in
   let neighbour by =
@@ -729,14 +887,53 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
       (List.find_index is_current all)
   in
   let zoom step = tell (Zoom ((R.get current.now).id, step)) in
+  (* Haiku's field gives Escape to the window, which takes it from the page too:
+     it is the page's when the search is not open. *)
+  let escape () =
+    let tab = R.get current.now in
+    if Option.is_some (R.get search.now) then (
+      end_search ();
+      View.focus page)
+    else if !page_has_keys then
+      let held : Live.held =
+        { shift = false; control = false; option = false; command = false }
+      in
+      let _, line =
+        Protocol.input tab.id ~scale:!scale !buttons
+          (Key_down (Named Escape, false, held))
+      in
+      Option.iter send line
+    else (
+      tab.typed.set None;
+      match R.get tab.shows.now with
+      | Site -> if not (has_nothing tab) then View.focus page
+      | The_history | The_downloads | The_settings -> ())
+  in
   let find_in_page () =
+    end_suggesting ();
     match R.get (R.get current.now).shows.now with
     | The_history | The_downloads | The_settings -> ()
     | Site ->
         if Option.is_none (R.get search.now) then
           search.set (Some { text = held ""; found = held None })
   in
-  let shortcuts : (Key.shortcut * (unit -> unit)) list =
+  let find_again command () =
+    if Option.is_some (R.get search.now) then
+      tell (command (R.get current.now).id)
+    else find_in_page ()
+  in
+  let tab_at i () = Option.iter select (List.nth_opt (R.get tabs.now) i) in
+  let last_tab () =
+    Option.iter select
+      (List.find_opt (fun _ -> true) (List.rev (R.get tabs.now)))
+  in
+  let tab_keys : (Key.shortcut * (unit -> unit)) list =
+    (Command (Char '9'), last_tab)
+    :: List.mapi
+         (fun i key -> (Key.Command (Char key), tab_at i))
+         [ '1'; '2'; '3'; '4'; '5'; '6'; '7'; '8' ]
+  in
+  let other_keys : (Key.shortcut * (unit -> unit)) list =
     [
       (Command (Char '='), fun () -> zoom In);
       (Command (Char '+'), fun () -> zoom In);
@@ -744,16 +941,21 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
       (Command (Char '0'), fun () -> zoom Actual_size);
       (Command Enter, toggle_whole);
       (Command (Char 'b'), star);
-      (Shift_command (Char 'a'), fun () -> searching.set true);
+      (Shift_command (Char 'a'), list_tabs);
       (Command (Char 'w'), fun () -> close (R.get current.now));
       (Command (Char 'l'), fun () -> View.focus field);
       (Command (Char 'r'), reload);
+      (Shift_command (Char 'r'), refetch);
+      (Command (Char 'g'), find_again (fun id -> Find_next id));
+      (Shift_command (Char 'g'), find_again (fun id -> Find_previous id));
+      (Command (Char 'h'), fun () -> show_own The_history);
       (Command Left, go (-1));
       (Command Right, go 1);
       (Shift_command Left, fun () -> neighbour (-1));
       (Shift_command Right, fun () -> neighbour 1);
     ]
   in
+  let shortcuts = tab_keys @ other_keys in
   let icon = Icons.draw ~folder:icons in
   let find_bar search =
     let again forward () =
@@ -901,7 +1103,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
     program_menu
     size=(80., 50.)
     margin=No_spacing
-    shortcuts
+    shortcuts=((Key.Escape, escape) :: shortcuts)
     on_settings=(fun () -> show_own The_settings)
     on_close=App.quit>
     <Column spacing=No_spacing>
@@ -928,7 +1130,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
          ~on_close:(fun id -> Option.iter close (find id))
          ~on_mute:(fun id -> tell (Mute id))
          ~on_add:add ())
-      <Row spacing=No_spacing margin_top=bar margin_bottom=bar>
+      <Row spacing=No_spacing>
         <Navigator.Back enabled=(history ()).back on_click=(go (-1)) />
         <Navigator.Forward enabled=(history ()).forward on_click=(go 1) />
         <Tools
@@ -951,41 +1153,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
           lit=(fun _ -> false)
           on_press=press
         />
-        <Column spacing=No_spacing margin_left=bar margin_right=bar>
-          <Glue /> field <Glue />
-        </Column>
-        <Tools
-          tools=[
-                  [
-                    {
-                      Tools.value = Star;
-                      tip = "Bookmark";
-                      draw =
-                        (fun frame ->
-                          icon (if starred () then Star else No_star) frame);
-                    };
-                  ];
-                ]
-          size=as_an_arrow
-          picture=1.67
-          lit=(fun _ -> false)
-          on_press=press
-        />
-        <Tools
-          tools=[
-                  [
-                    {
-                      Tools.value = Tabs;
-                      tip = "Search tabs, bookmarks and history";
-                      draw = (fun frame -> Icons.tabs frame);
-                    };
-                  ];
-                ]
-          size=as_an_arrow
-          picture=1.67
-          lit=(fun _ -> false)
-          on_press=press
-        />
+        line_before_field
+        field
         <Navigator.Menu />
       </Row>
       <Pages
@@ -1017,26 +1186,24 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
       </Show>
     </Column>
   </Window>;
-  Search.make ~shown:searching.now
-    ~tabs:
-      (R.Derived
-         (fun () ->
-           List.map
-             (fun tab ->
-               {
-                 Seek.id = tab.id;
-                 title = name tab;
-                 address = R.get tab.address.now;
-               })
-             (R.get tabs.now)))
-    ~bookmarks:bookmarks.now ~visits:visits.now ~icon:icon_of
-    ~on_open:(fun place ->
-      searching.set false;
-      match place with
-      | Tab { id; _ } -> Option.iter select (find id)
-      | Bookmark { address; _ } | Visit { address; _ } -> visit address)
-    ~on_dismiss:(fun () -> searching.set false)
-    ();
+  <Dropdown
+    under=field
+    shown=(R.get telling.now)
+    on_dismiss=(fun () -> telling.set false)>
+    (Site_card.make
+       ~safety:(R.Derived (fun () -> safety (R.get current.now)))
+       ~allowed:(R.Derived (fun () -> R.get (R.get current.now).allowed.now))
+       ~refused:
+         (R.Derived
+            (fun () ->
+              let refused = (R.get chosen.now).refused in
+              fun what -> List.exists (Settings.is what) refused))
+       ~on_let:(fun what answer ->
+         let tab = R.get current.now in
+         let { Protocol.origin; _ } = R.get tab.connection.now in
+         tell (Let (tab.id, what, answer, origin)))
+       ())
+  </Dropdown>;
   Window.while_
     (R.Derived
        (fun () ->
@@ -1058,12 +1225,17 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
       View.focus screen);
   (* Their files are Tracker's to delete and rename too. *)
   R.create_effect (fun () ->
+      let listed =
+        match R.get listing.now with
+        | Meanings -> true
+        | Nothing | Other_tabs -> false
+      in
       let history =
         match R.get (R.get current.now).shows.now with
         | The_history -> true
         | Site | The_downloads | The_settings -> false
       in
-      if R.get searching.now || history then
+      if listed || history then
         R.untrack (fun () ->
             visits.set (History.still_there (R.get visits.now));
             bookmarks.set (Bookmarks.all bookmarks_folder)));

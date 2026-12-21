@@ -17,12 +17,19 @@ let install_file_type () =
   | Error why ->
       warn ("history has no file type: " ^ Guitype_haiku.error_to_string why)
 
+let system_folder which =
+  match Files.folder which with
+  | Ok path -> path
+  | Error e ->
+      prerr_endline (Files.error_to_string e);
+      exit 1
+
 let () =
   Log.setup ();
   let folder =
     Option.value (Sys.getenv_opt "FLIT_ENGINE") ~default:"/boot/system/lib/flit"
-  and settings = Files.folder Settings
-  and cache = Files.folder Cache in
+  and settings = system_folder Settings
+  and cache = system_folder Cache in
   Eio_main.run @@ fun env ->
   let engine = Engine.create () in
   let run heard =

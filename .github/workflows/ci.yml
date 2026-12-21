@@ -25,3 +25,37 @@ jobs:
       - run: opam install . --deps-only --with-test --with-dev-setup -y
       - run: make lint OPAM="opam exec --"
       - run: make test OPAM="opam exec --"
+
+  # The engine, built for each system when what it is made from changes.
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [airos-arm64, haiku-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    env:
+      TARGET: ${{ matrix.target }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sente-os/packages
+          path: out/packages
+          persist-credentials: false
+      - run: bash out/packages/cross/toolchain.sh get "$TARGET"
+      - run: bash scripts/engine.sh make "$TARGET"
+        env:
+          CROSS_WORK: ${{ github.workspace }}/out/packages/out/cross/work
+          SYSROOT: ${{ github.workspace }}/out/packages/out/cross/${{ matrix.target }}/sysroot.tar
+
+  haiku:
+    needs: engine
+    uses: sente-os/packages/.github/workflows/build.yml@main
+    with:
+      app: flit

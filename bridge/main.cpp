@@ -9,6 +9,7 @@
 //   unfill TAB                     its page is to give the screen back
 //   mute TAB                       or let it be heard again
 //   open TAB ADDRESS               reload TAB    stop TAB    go TAB STEPS
+//   refetch TAB                    reloads it with no copy kept of it used
 //   mouse TAB down|up|move X Y BUTTON BUTTONS MODIFIERS CLICKS
 //   wheel TAB X Y DX DY MODIFIERS
 //   key TAB down|again|up KEY CODE_POINT MODIFIERS, KEY by Ladybird's name,
@@ -20,6 +21,9 @@
 //   prompted TAB [TEXT*]           without it, the prompt was cancelled
 //   answer TAB QUESTION 0|1
 //   permit TAB QUESTION always|once|never|later
+//   let TAB NAME always|never|later ORIGIN
+//                                  what its site may use from now on, NAME by
+//                                  Ladybird's name; later, it is to ask
 //   chosen TAB LIST [ITEM]         without it, the list was closed
 //   files TAB PATH*...             the files picked, a tab between them
 //   download TAB ADDRESS           copy-image TAB, that the menu was asked on
@@ -43,6 +47,10 @@
 //   ready
 //   title TAB TEXT                 address TAB ADDRESS
 //   loading TAB 0|1                history TAB BACK FORWARD, each 0|1
+//   connection TAB encrypted|plain|unknown ORIGIN
+//     how the page shown came; ORIGIN is its own, empty if unknown
+//   allowed TAB CAMERA MICROPHONE NOTIFICATIONS
+//     what its site may use, each always|once|never|later, later if it is to ask
 //   frame TAB AREA STRIDE WIDTH HEIGHT
 //     a frame to show, at the start of that area, its rows STRIDE bytes apart;
 //     the engine draws in it again only once it and those before are shown
@@ -101,6 +109,7 @@
 #include <LibWebCommon/MimeSniff/MimeType.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Permissions/Permissions.h>
+#include <LibWebCommon/SecureContexts/AbstractOperations.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebView/SearchEngine.h>
@@ -154,6 +163,8 @@ struct Tab {
     URL::URL url;
     int zoom { 100 };
     StringView sound { "silent"sv };
+    ByteString connection;
+    ByteString allowed;
     WebView::PageBackingStores frames;
 
     // Frames told of and answered, and the buffers to give back once as many
@@ -257,6 +268,8 @@ public:
             m_tabs.remove(id);
         } else if (command == "reload"sv) {
             async_view_reload(view, WebView::BypassCache::No);
+        } else if (command == "refetch"sv) {
+            async_view_reload(view, WebView::BypassCache::Yes);
         } else if (command == "stop"sv) {
             async_view_stop_loading(view);
         } else if (command == "go"sv) {
@@ -319,6 +332,17 @@ public:
                 : word(3) == "never"sv           ? Block
                                                  : Dismissed;
             async_view_answer_permission_request(view, static_cast<u64>(number(2)), outcome);
+        } else if (command == "let"sv) {
+            auto name = Web::Permissions::permission_name_from_string(word(2));
+            auto site = URL::Parser::basic_parse(rest(4));
+            if (!name.has_value() || !site.has_value())
+                return;
+            Optional<WebView::PermissionDecision> decision;
+            if (word(3) == "always"sv)
+                decision = WebView::PermissionDecision::Allow;
+            else if (word(3) == "never"sv)
+                decision = WebView::PermissionDecision::Block;
+            async_view_set_site_permission(view, site->origin(), *name, decision);
         } else if (command == "chosen"sv) {
             Optional<u32> item;
             if (words.size() > 3)
@@ -464,7 +488,19 @@ private:
         say("opened {} {} {}", from, id, is_shown ? 1 : 0);
     }
 
-    void open_tab(i64 id, WebView::IsPrivate is_private)
+    void open_tab(i64 id, WebView::IsPrivate is_private) { add_tab(id, create(is_private)); }
+
+    // A link pressed with the web's Control, Shift or the middle button.
+    void open_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Optional<u64> source, WebView::IsPrivate is_private, bool is_shown)
+    {
+        auto view = create(is_private);
+        adopt(view, source, is_shown);
+        if (!is_shown)
+            set_shown(view, false);
+        async_view_load_navigation(view, move(navigation));
+    }
+
+    u64 create(WebView::IsPrivate is_private)
     {
         auto answer = create_view({
             .is_private = is_private,
@@ -478,7 +514,44 @@ private:
             .websites_prefer_dark = false,
             .is_tab = true,
         });
-        add_tab(id, answer.view_id());
+        return answer.view_id();
+    }
+
+    // The engine loads no page whose certificate it refuses, and blocks or
+    // upgrades what an encrypted page asks for unencrypted, so its origin says
+    // it all. An error has the address of the page it stands for, but an
+    // opaque origin.
+    static ByteString connection(Optional<URL::Origin> const& origin)
+    {
+        if (!origin.has_value() || origin->is_opaque())
+            return "unknown "sv;
+        auto scheme = origin->scheme();
+        if (scheme == "https"sv)
+            return ByteString::formatted("encrypted {}", origin->serialize());
+        if (scheme == "http"sv && Web::SecureContexts::is_origin_potentially_trustworthy(*origin) == Web::SecureContexts::Trustworthiness::NotTrustworthy)
+            return ByteString::formatted("plain {}", origin->serialize());
+        return "unknown "sv;
+    }
+
+    static ByteString allowed(Vector<WebView::SitePermissionRow> const& rows)
+    {
+        auto answer = [&](Web::Permissions::PermissionName name) {
+            for (auto const& row : rows) {
+                if (row.name != name || !row.decision.has_value())
+                    continue;
+                switch (*row.decision) {
+                case WebView::PermissionDecision::Allow:
+                    return "always"sv;
+                case WebView::PermissionDecision::AllowOnce:
+                    return "once"sv;
+                case WebView::PermissionDecision::Block:
+                    return "never"sv;
+                }
+            }
+            return "later"sv;
+        };
+        using enum Web::Permissions::PermissionName;
+        return ByteString::formatted("{} {} {}", answer(Camera), answer(Microphone), answer(Notifications));
     }
 
     void add_tab(i64 id, u64 view_id)
@@ -614,6 +687,14 @@ private:
             if (auto zoom = round_to<int>(state.zoom_level * 100); zoom != tab.zoom) {
                 tab.zoom = zoom;
                 say("zoomed {} {}", id, zoom);
+            }
+            if (auto now = connection(state.permission_origin); now != tab.connection) {
+                tab.connection = now;
+                say("connection {} {}", id, now);
+            }
+            if (auto now = allowed(state.site_permission_rows); now != tab.allowed) {
+                tab.allowed = now;
+                say("allowed {} {}", id, now);
             }
             auto sound = state.page_mute_state == Web::HTML::MuteState::Muted ? "muted"sv
                 : state.plays_audio_indicator_visible                         ? "playing"sv
@@ -881,6 +962,14 @@ private:
         if (source.has_value())
             with_tab(*source, [&](i64 id, Tab&) { from = id; });
         say("wants {} {}", from, url);
+    }
+    virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate, Optional<u64> source, WebView::IsPrivate is_private) override
+    {
+        open_in_new_tab(move(navigation), source, is_private, activate == Web::HTML::ActivateTab::Yes);
+    }
+    virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) override
+    {
+        open_in_new_tab(move(navigation), {}, is_private, true);
     }
     virtual void app_open_url_in_new_window(URL::URL url, WebView::IsPrivate) override { say("wants 0 {}", url); }
 

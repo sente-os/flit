@@ -22,38 +22,85 @@ let equal a b =
   | Visit a, Visit b -> String.equal a.address b.address
   | (Tab _ | Bookmark _ | Visit _), _ -> false
 
-(* As many as are gone through by eye; a longer text finds the rest. *)
-let most = 8
+(* As many as leave most of the page in sight; a longer text finds the rest. *)
+let most = 7
+let most_tabs = 3
 
 module Addresses = Set.Make (String)
 
-(* Those not seen yet, up to [most], and what is seen after them. *)
-let fresh seen places =
-  let rec go seen count found = function
-    | place :: rest when count < most ->
-        let address = address place in
-        if Addresses.mem address seen then go seen count found rest
-        else go (Addresses.add address seen) (count + 1) (place :: found) rest
-    | _ :: _ | [] -> (seen, List.rev found)
+(* An address as a person types it. *)
+let typed_as address =
+  let without prefix text =
+    if String.starts_with ~prefix text then
+      let from = String.length prefix in
+      String.sub text from (String.length text - from)
+    else text
   in
-  go seen 0 [] places
+  String.lowercase_ascii address
+  |> without "https://" |> without "http://" |> without "www."
 
-let find text ~tabs ~bookmarks ~visits =
-  let words = History.words text in
-  let tabs = List.map (fun tab -> Tab tab) tabs in
-  if List.is_empty words then tabs
+(* A site has one page at several addresses, as a search engine its results:
+   they are one to who reads their title. *)
+let same_page place =
+  let address = address place and title = title place in
+  if String.equal title address then address
   else
-    let holding places =
-      List.filter
-        (fun place -> History.holds_all words (title place) (address place))
-        places
+    match String.split_on_char '/' (typed_as address) with
+    | site :: _ -> site ^ " " ^ title
+    | [] -> address
+
+(* The browser's own pages have no address. *)
+let shown_at place =
+  match address place with "" -> title place | address -> address
+
+let once_each key places =
+  let _seen, found =
+    List.fold_left
+      (fun (seen, found) place ->
+        let key = key place in
+        if Addresses.mem key seen then (seen, found)
+        else (Addresses.add key seen, place :: found))
+      (Addresses.empty, []) places
+  in
+  List.rev found
+
+module Counts = Map.Make (String)
+
+(* The tabs first: to go to one is less than to open its page again. *)
+let suggest text ~tabs ~bookmarks ~visits =
+  let typed = typed_as (String.trim text) in
+  let words = History.words typed in
+  if List.is_empty words then []
+  else
+    let counts =
+      List.fold_left
+        (fun counts (page : History.page) ->
+          Counts.add page.address page.count counts)
+        Counts.empty visits
     in
-    let tabs = holding tabs in
-    let seen = Addresses.of_list (List.map address tabs) in
-    let seen, bookmarks =
-      fresh seen (holding (List.map (fun b -> Bookmark b) bookmarks))
+    let weighed place =
+      let address = address place in
+      ( String.starts_with ~prefix:typed (typed_as address),
+        Option.value (Counts.find_opt address counts) ~default:0,
+        place )
     in
-    let (_ : Addresses.t), visits =
-      fresh seen (holding (List.map (fun v -> Visit v) visits))
+    let holding =
+      List.filter (fun place ->
+          History.holds_all words (title place) (address place))
     in
-    tabs @ bookmarks @ visits
+    let tabs =
+      List.take most_tabs (holding (List.map (fun tab -> Tab tab) tabs))
+    in
+    let places =
+      List.map (fun b -> Bookmark b) bookmarks
+      @ List.map (fun v -> Visit v) visits
+    in
+    let found =
+      holding places |> List.map weighed
+      |> List.stable_sort (fun (begins, count, _) (begins', count', _) ->
+          match Bool.compare begins' begins with
+          | 0 -> Int.compare count' count
+          | order -> order)
+      |> List.map (fun (_, _, place) -> place)
+    in
+    tabs @ found |> once_each same_page |> once_each shown_at |> List.take most
