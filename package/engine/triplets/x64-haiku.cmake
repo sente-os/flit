@@ -21,4 +21,4 @@ foreach(flit_list lgpl-libraries.txt dynamic-libraries.txt)
     endif()
 endforeach()
 # What else the compiler is given: a change to it builds every port again.
-set(VCPKG_HASH_ADDITIONAL_FILES "${CMAKE_CURRENT_LIST_DIR}/../clang-x86_64.cfg")
+set(VCPKG_HASH_ADDITIONAL_FILES "${CMAKE_CURRENT_LIST_DIR}/../clang-x86_64.cfg" "${CMAKE_CURRENT_LIST_DIR}/../once.cpp")

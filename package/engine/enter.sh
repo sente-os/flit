@@ -36,10 +36,8 @@ chmod +x /toolchain/*
 # rustc takes a target it does not ship only with unstable options allowed.
 printf "#!/bin/sh\nexec \"\$@\" -Zunstable-options\n" > /toolchain/rustc-wrapper
 chmod +x /toolchain/rustc-wrapper
-if [ "$ARCH" = arm64 ]; then
-	/toolchain/$MACHINE-unknown-haiku-clang++ -O2 -c /flit/package/engine/once.cpp -o /toolchain/once.o
-	llvm-ar rcs /toolchain/libonce.a /toolchain/once.o
-fi
+/toolchain/$MACHINE-unknown-haiku-clang++ -O2 -c /flit/package/engine/once.cpp -o /toolchain/once.o
+llvm-ar rcs /toolchain/libonce.a /toolchain/once.o
 export CARGO_TARGET_X86_64_UNKNOWN_HAIKU_LINKER=/toolchain/x86_64-unknown-haiku-clang
 cd /w
 exec "$@"' enter "$@"
