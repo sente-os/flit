@@ -7,13 +7,10 @@ module R = Guitype.Reactive
 
 type sound = Engine.Protocol.sound
 
-type tab = {
-  value : int;
-  title : string;
-  icon : Drawing.icon option;
-  sound : sound;
-}
-
+(* What a tab has before its title: its site's icon, or a globe for a site that
+   has none; while its page loads, a ring, so far round of its turn. *)
+type mark = Icon of Drawing.icon | Globe | Turning of float
+type tab = { value : int; title : string; mark : mark; sound : sound }
 type area = Close of int | Mute of int | Add
 
 (* A tab held by the pointer: how far into it, and where it is now. It moves
@@ -88,6 +85,33 @@ let globe ({ left; top; right; bottom } : Drawing.rect) =
     line [ Move_to { x = x -. radius; y }; Line_to { x = x +. radius; y } ];
   ]
 
+(* As guitype's [Icon_button] draws its own: a quarter of it is seen to turn. *)
+let ring ~em ({ left; top; right; bottom } : Drawing.rect) turn =
+  let x = (left +. right) /. 2. and y = (top +. bottom) /. 2. in
+  let radius = em *. 0.46 and width = em /. 6. and steps = 12 in
+  let at step : Drawing.point =
+    let part = Float.of_int step /. Float.of_int (4 * steps) in
+    let angle = (turn +. part) *. 2. *. Float.pi in
+    {
+      x = x +. (radius *. Float.sin angle);
+      y = y -. (radius *. Float.cos angle);
+    }
+  in
+  [
+    Drawing.stroke
+      (Faded (Panel_text, 0.15))
+      ~width
+      (Drawing.circle { x; y } ~radius);
+    Drawing.stroke Link ~width
+      (Drawing.Move_to (at 0)
+      :: List.init steps (fun step -> Drawing.Line_to (at (step + 1))));
+  ]
+
+let before ~em place = function
+  | Icon icon -> [ Drawing.icon icon place ]
+  | Globe -> globe place
+  | Turning turn -> ring ~em place turn
+
 (* A tab behind is lower than the one in front, and what is on it too, as is
    the button after them. *)
 let middle ~front (size : Drawing.size) =
@@ -128,7 +152,7 @@ let speaker ~muted ({ left; top; right; bottom } : Drawing.rect) =
        [ 0.2; 0.4 ])
 
 let on_tab ~(size : Drawing.size) ~front ~hovered
-    (({ left; right; _ } : Drawing.rect), { value; title; icon; sound }) =
+    (({ left; right; _ } : Drawing.rect), { value; title; mark; sound }) =
   let em = size.em in
   let middle = middle ~front size in
   let close = right -. em in
@@ -141,23 +165,18 @@ let on_tab ~(size : Drawing.size) ~front ~hovered
   let side = 7. /. 6. in
   let place = square ~em ~middle ~side (start +. (side *. em /. 2.)) in
   let start = start +. ((side +. 0.6) *. em) in
-  let icon =
-    match icon with
-    | Some icon -> [ Drawing.icon icon place ]
-    | None -> globe place
-  in
   let heard = close -. (1.6 *. em) in
-  let mark ~muted =
+  let speaker ~muted =
     [ Drawing.area (square ~em ~middle ~side:1.5 heard) (Mute value) ]
     |> List.append (speaker ~muted (square ~em ~middle ~side:1. heard))
   in
   let sound, text_end =
     match sound with
     | Silent -> ([], close)
-    | Playing -> (mark ~muted:false, heard)
-    | Muted -> (mark ~muted:true, heard)
+    | Playing -> (speaker ~muted:false, heard)
+    | Muted -> (speaker ~muted:true, heard)
   in
-  icon @ sound
+  before ~em place mark @ sound
   @ [
       Drawing.text Panel_text ~size:em
         ~within:(text_end -. (0.9 *. em) -. start)

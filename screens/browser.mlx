@@ -104,6 +104,11 @@ let icon_on tab : Drawing.icon option =
   | The_downloads -> Some (Type "application/x-vnd.be-directory")
   | The_settings -> Some (File Sys.executable_name)
 
+let is_loading tab =
+  match R.get tab.shows.now with
+  | Site -> R.get tab.loading.now && not (R.get tab.down.now)
+  | The_history | The_downloads | The_settings -> false
+
 (* What is known of the last page is not said of what was typed since, whose
    page has not come. *)
 let safety tab : Protocol.safety =
@@ -149,7 +154,8 @@ type wish =
   | Save of string
   | Copy_picture
 
-let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
+let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
+    ~cache () =
   let next = ref 0 in
   let fresh () =
     incr next;
@@ -217,6 +223,22 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
   in
   let tabs = held all in
   let current = held first in
+  let turn, set_turn = R.create_signal 0. in
+  let frame = Mtime.Span.(50 * ms) and frames_a_turn = 20. in
+  let rec keep_turning () =
+    Eio.Time.Mono.sleep_span mono_clock frame;
+    R.update set_turn (fun turn -> Float.rem (turn +. (1. /. frames_a_turn)) 1.);
+    keep_turning ()
+  in
+  let any_loading =
+    R.create_memo ~equals:Bool.equal (fun () ->
+        List.exists is_loading (R.get tabs.now))
+  in
+  R.create_effect (fun () -> if R.get any_loading then App.fork keep_turning);
+  let mark_on tab : Tab_bar.mark =
+    if is_loading tab then Turning (R.get turn)
+    else match icon_on tab with Some icon -> Icon icon | None -> Globe
+  in
   let find id = List.find_opt (fun tab -> tab.id = id) (R.get tabs.now) in
   let is_current tab = (R.get current.now).id = tab.id in
 
@@ -780,11 +802,12 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
       let frame : Drawing.rect =
         { left = 0.; top = 0.; right = size.width; bottom = size.height }
       in
-      let aside = Float.round (size.em *. 0.25) in
-      let radius = size.width *. 3. /. 8. in
+      (* As large as leaves room for the ends of the line round it, which reach
+         past its tips. *)
+      let radius = size.width *. 3. /. 7. in
       let middle : Drawing.point =
         {
-          x = (size.width /. 2.) +. aside;
+          x = size.width /. 2.;
           y =
             (size.height /. 2.)
             +. (radius *. (1. -. Float.cos (Float.pi /. 5.)) /. 2.);
@@ -1116,7 +1139,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~icons ~settings ~cache () =
                     {
                       Tab_bar.value = tab.id;
                       title = name tab;
-                      icon = icon_on tab;
+                      mark = mark_on tab;
                       sound = R.get tab.sound.now;
                     })
                   (R.get tabs.now)))

@@ -25,7 +25,7 @@ let in_folder f =
   let folder = Filename.temp_dir "flit" "screens" in
   Fun.protect ~finally:(fun () -> remove folder) (fun () -> f folder)
 
-let open_in folder f =
+let open_in ~mono_clock folder f =
   let told = ref [] and hears = ref ignore and notices = ref [] in
   let engine =
     {
@@ -41,7 +41,7 @@ let open_in folder f =
        ~notify:(fun ~id:_ ~title ~opens:_ text ->
          notices := (title ^ ": " ^ text) :: !notices)
        ~now:(fun () -> today)
-       ~icons:folder ~settings:folder ~cache:folder)
+       ~mono_clock ~icons:folder ~settings:folder ~cache:folder)
     (fun screen ->
       Headless.live screen (Resized (800, 600, 1.));
       let browser =
@@ -61,8 +61,8 @@ let open_in folder f =
 
 let test name f =
   Alcotest.test_case name `Quick (fun () ->
-      Eio_main.run @@ fun _env ->
-      in_folder @@ fun folder -> open_in folder f)
+      Eio_main.run @@ fun env ->
+      in_folder @@ fun folder -> open_in ~mono_clock:env#mono_clock folder f)
 
 let has t text =
   let screen = Headless.screen t.screen in
@@ -651,7 +651,7 @@ let drags =
                   {
                     value;
                     title = Int.to_string value;
-                    icon = None;
+                    mark = Globe;
                     sound = Silent;
                   })
                 [ 1; 2; 3 ]))
@@ -674,10 +674,30 @@ let drags =
         (Some (1, 2))
         (List.nth_opt !moved 0))
 
+let shows_loading =
+  Alcotest.test_case "a tab has a ring for its icon while its page loads" `Quick
+    (fun () ->
+      let count mark =
+        let place : Drawing.rect =
+          { left = 0.; top = 0.; right = 180.; bottom = 25. }
+        in
+        Flit_screens.Tab_bar.before ~em:10. place mark
+        |> List.fold_left
+             (fun (icons, strokes) (part : unit Drawing.t) ->
+               match part with
+               | Shape (Icon _) -> (icons + 1, strokes)
+               | Shape (Stroke _) -> (icons, strokes + 1)
+               | Shape _ | Area _ -> (icons, strokes))
+             (0, 0)
+      in
+      let check = Alcotest.(check (pair int int)) in
+      check "its icon" (1, 0) (count (Icon (Picture "a.png")));
+      check "the ring, and the quarter that turns" (0, 2) (count (Turning 0.4)))
+
 let last_time =
   Alcotest.test_case "last time's tabs are there, loaded once looked at" `Quick
     (fun () ->
-      Eio_main.run @@ fun _env ->
+      Eio_main.run @@ fun env ->
       in_folder @@ fun folder ->
       let flit = Filename.concat folder "Flit" in
       Sys.mkdir flit 0o700;
@@ -691,7 +711,7 @@ let last_time =
           { address = site "a"; title = "A"; shown = false };
           { address = site "b"; title = "B"; shown = true };
         ];
-      open_in folder @@ fun t told ->
+      open_in ~mono_clock:env#mono_clock folder @@ fun t told ->
       shows t {|window "B"|};
       let opened () =
         List.filter (String.starts_with ~prefix:"open ") (told ())
@@ -728,6 +748,7 @@ let () =
           own_pages;
           fills;
           drags;
+          shows_loading;
           last_time;
         ] );
       ( "pages",
