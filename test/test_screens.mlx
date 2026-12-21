@@ -89,6 +89,10 @@ let tells what told expected =
 
 let press t = Headless.press t.screen
 let shortcut t = Headless.shortcut t.screen
+
+let no_keys : Live.held =
+  { shift = false; control = false; option = false; command = false }
+
 let site n = Printf.sprintf "https://%s.org/" n
 
 (* Goes to the address in the tab shown, as typing it does. *)
@@ -143,6 +147,152 @@ let opens =
       Headless.edit t.screen "half";
       t.hears (Title (1, "Again"));
       shows t {|query "half"|})
+
+(* The pages visited are files with Haiku's attributes, which other systems do
+   not keep. *)
+let visits t pages =
+  List.iter
+    (fun name -> t.hears (Visited (1, site name, String.capitalize_ascii name)))
+    pages;
+  if not (List.for_all (fun name -> has t (String.capitalize_ascii name)) pages)
+  then Alcotest.skip ()
+
+let suggests =
+  test "pages are suggested as an address is typed" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      visits t [ "haiku"; "hound" ];
+      ignore (told () : string list);
+      Headless.edit t.screen "h";
+      shows t "https://haiku.org/";
+      shows t "https://hound.org/";
+      Headless.key t.screen Enter;
+      tells "what is typed, picked first" told [ Open (1, "h") ];
+      hides t "https://haiku.org/";
+      Headless.edit t.screen "hai";
+      Headless.key t.screen Down;
+      Headless.key t.screen Enter;
+      tells "the one picked" told [ Open (1, site "haiku") ])
+
+let offers_to_search =
+  test "what is typed is offered first" (fun t told ->
+      ignore (told () : string list);
+      Headless.edit t.screen "ko";
+      shows t "Search with DuckDuckGo";
+      Headless.key t.screen Up;
+      Headless.key t.screen Down;
+      Headless.key t.screen Enter;
+      tells "itself" told [ Open (1, "ko") ];
+      hides t "Search with DuckDuckGo";
+      Headless.edit t.screen "ko.org";
+      hides t "Search with DuckDuckGo";
+      hides t "Bookmarks and history";
+      shows t "ko.org Open this address")
+
+let finds_tabs =
+  test "the address bar finds the open tabs" (fun t told ->
+      three t told;
+      Headless.edit t.screen "a.org";
+      shows t "Open tabs A https://a.org/";
+      Headless.key t.screen Down;
+      Headless.key t.screen Enter;
+      shows t {|window "A"|};
+      tells "shown, not opened again" told (Hide 3 :: shown_now 1);
+      shortcut t "Alt+Shift+A";
+      shows t "Open tabs B https://b.org/";
+      shows t "C https://c.org/";
+      shortcut t "Escape";
+      hides t "Open tabs";
+      Headless.key t.screen Down;
+      Headless.key t.screen Down;
+      Headless.key t.screen Enter;
+      shows t {|window "C"|};
+      shows t {|query "https://c.org/"|})
+
+let escapes =
+  test "Escape is the list's, the search's, then the page's" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      Headless.edit t.screen "half";
+      shows t {|query "half"|};
+      shortcut t "Escape";
+      shortcut t "Escape";
+      shows t {|query "https://a.org/"|};
+      press t "Find in page…";
+      shortcut t "Escape";
+      hides t {|button "Next"|};
+      ignore (told () : string list);
+      Headless.live t.screen (Focused true);
+      shortcut t "Escape";
+      Alcotest.(check (list string))
+        "the page's"
+        [ "focus 1 1"; "key 1 down Escape 0 0" ]
+        (told ()))
+
+let tells_of_site =
+  test "the site's picture says how its page came and what it may use"
+    (fun t told ->
+      let origin name = Printf.sprintf "https://%s.org" name in
+      let silent () =
+        hides t "Connection is secure";
+        hides t "Connection is not secure"
+      in
+      go t (site "a");
+      comes t 1 "a";
+      press t "No connection to a site";
+      hides t "Camera";
+      shortcut t "Escape";
+      t.hears (Connection (1, { safety = Encrypted; origin = origin "a" }));
+      Headless.edit t.screen "half";
+      silent ();
+      shortcut t "Escape";
+      shortcut t "Escape";
+      press t "Connection is secure";
+      shows t "Encrypted, with a valid certificate";
+      ignore (told () : string list);
+      Headless.select t.screen "Block";
+      tells "the first, the camera" told [ Let (1, Camera, Never, origin "a") ];
+      t.hears
+        (Allowed
+           (1, { camera = Never; microphone = Once; notifications = Later }));
+      shows t "Allowed once";
+      shortcut t "Escape";
+      hides t "Camera";
+      go t (site "b");
+      (* Until the engine tells of that page, what is known is of the last. *)
+      silent ();
+      t.hears (Address (1, "http://b.org/"));
+      t.hears (Connection (1, { safety = Plain; origin = "http://b.org" }));
+      press t "Connection is not secure";
+      shows t "Others can read or change what you send";
+      shortcut t "Escape";
+      t.hears (Address (1, "https://a.org.evil.org/"));
+      t.hears (Connection (1, { safety = Encrypted; origin = origin "a" }));
+      silent ();
+      press t "Settings…";
+      silent ())
+
+let keys =
+  test "the keys of the tabs, the pages and the search" (fun t told ->
+      three t told;
+      shortcut t "Alt+1";
+      shows t {|window "A"|};
+      shortcut t "Alt+9";
+      shows t {|window "C"|};
+      shortcut t "Alt+7";
+      shows t {|window "C"|};
+      ignore (told () : string list);
+      shortcut t "Alt+Shift+R";
+      tells "fetched again" told [ Refetch 3 ];
+      Headless.live t.screen (Key_down (Function 5, false, no_keys));
+      tells "F5" told [ Reload 3 ];
+      shortcut t "Alt+G";
+      shows t {|button "Next"|};
+      shortcut t "Alt+G";
+      shortcut t "Alt+Shift+G";
+      tells "on, and back" told [ Find_next 3; Find_previous 3 ];
+      shortcut t "Alt+H";
+      shows t {|window "History"|})
 
 let turns_back =
   test "Back and Forward follow the tab's history" (fun t told ->
@@ -566,6 +716,12 @@ let () =
         [
           starts;
           opens;
+          suggests;
+          offers_to_search;
+          finds_tabs;
+          escapes;
+          tells_of_site;
+          keys;
           turns_back;
           turns_tabs;
           page_opens;

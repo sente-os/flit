@@ -5,6 +5,7 @@
 # patch in ports/: it is taken at the pinned version, patched, and laid over.
 set -euo pipefail
 here=/flit/package/engine source=/flit/out/edit/ladybird
+case $(uname -m) in aarch64) HOST_TRIPLET=arm64-linux-release ;; *) HOST_TRIPLET=x64-linux-release ;; esac
 baseline=$(python3 -c 'import json; print(json.load(open("'$source'/vcpkg.json"))["builtin-baseline"])')
 if [ "$(git -C /w/vcpkg rev-parse HEAD 2> /dev/null)" != "$baseline" ]; then
 	[ -d /w/vcpkg ] || git clone -q --filter=blob:none https://github.com/microsoft/vcpkg.git /w/vcpkg
@@ -30,7 +31,7 @@ for patch in "$here"/ports/*.patch; do
 	git -C /w/vcpkg archive "$tree" | tar -x -C "/w/ports/$port"
 	patch -s -p1 -d "/w/ports/$port" < "$patch"
 done
-exec /w/vcpkg/vcpkg install --x-manifest-root="$source" --x-install-root=/w/installed --vcpkg-root=/w/vcpkg \
+exec /w/vcpkg/vcpkg install --x-manifest-root="$source" --x-install-root=/w/installed-$ARCH --vcpkg-root=/w/vcpkg \
 	--x-buildtrees-root=/w/buildtrees --x-packages-root=/w/packages \
 	--overlay-triplets="$here/triplets" --overlay-ports=/w/ports \
-	--triplet arm64-haiku --host-triplet arm64-linux-release --allow-unsupported --keep-going "$@"
+	--triplet "$TRIPLET" --host-triplet "$HOST_TRIPLET" --allow-unsupported --keep-going "$@"

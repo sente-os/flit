@@ -50,7 +50,7 @@ let sought () =
     :: visit 8. "https://c.org/" "Haiku C"
     :: visit 7. "https://c.org/" "Haiku C, before"
     :: List.init 20 (fun i ->
-        visit 1. ("https://d.org/" ^ Int.to_string i) "Dee")
+        visit 1. ("https://d.org/" ^ Int.to_string i) ("Dee " ^ Int.to_string i))
   in
   let found text =
     List.map
@@ -60,14 +60,62 @@ let sought () =
           | Bookmark _ -> "bookmark "
           | Visit _ -> "visit ")
         ^ Seek.title place)
-      (Seek.find text ~tabs ~bookmarks ~visits)
+      (Seek.suggest text ~tabs ~bookmarks ~visits)
   in
-  check "the tabs alone" [ "tab Haiku"; "tab https://b.org/" ] (found " ");
-  check "each page once"
+  check "nothing typed" [] (found " ");
+  check "each page once, the tabs first"
     [ "tab Haiku"; "bookmark Haiku's forum"; "visit Haiku C" ]
     (found "HAIKU");
+  check "a tab by its address" [ "tab https://b.org/" ] (found "b.org");
   check "every word" [] (found "haiku dee");
-  Alcotest.(check int) "no more than is read" 8 (List.length (found "dee"))
+  Alcotest.(check int) "no more than is read" 7 (List.length (found "dee"))
+
+let suggested () =
+  let bookmark title address : Bookmarks.t = { title; address; path = title } in
+  let often count page : History.page = { page with count } in
+  let bookmarks = [ bookmark "Forum" "https://forum.haiku-os.org/" ] in
+  let visits =
+    [
+      visit 9. "https://news.org/haiku" "News of Haiku";
+      visit 8. "https://www.haiku-os.org/" "Haiku Project";
+      often 5 (visit 7. "https://haiku-os.org/guides" "Guides");
+      visit 6. "https://forum.haiku-os.org/" "The forum";
+    ]
+    @ List.init 20 (fun i ->
+        visit 1. ("https://d.org/" ^ Int.to_string i) ("Dee " ^ Int.to_string i))
+  in
+  let found text =
+    List.map Seek.address (Seek.suggest text ~tabs:[] ~bookmarks ~visits)
+  in
+  check "nothing typed" [] (found " ");
+  check "a scheme alone" [] (found "https://");
+  check "what begins so first, the most visited before the rest"
+    [
+      "https://haiku-os.org/guides";
+      "https://www.haiku-os.org/";
+      "https://forum.haiku-os.org/";
+      "https://news.org/haiku";
+    ]
+    (found "Haiku");
+  check "an address with its scheme"
+    [
+      "https://haiku-os.org/guides";
+      "https://www.haiku-os.org/";
+      "https://forum.haiku-os.org/";
+    ]
+    (found "https://haiku-os");
+  check "every word" [ "https://news.org/haiku" ] (found "haiku news");
+  check "nothing like it" [] (found "haiku dee");
+  check "one page at two addresses"
+    [ "https://duck.org/?q=kor" ]
+    (List.map Seek.address
+       (Seek.suggest "kor" ~tabs:[] ~bookmarks:[]
+          ~visits:
+            [
+              visit 2. "https://duck.org/?q=kor" "kor at Duck";
+              visit 1. "https://duck.org/?q=kor&ia=web" "kor at Duck";
+            ]));
+  Alcotest.(check int) "no more than is read" 7 (List.length (found "dee"))
 
 let names () =
   let is expected title =
@@ -121,7 +169,8 @@ let () =
         [
           Alcotest.test_case "nothing there" `Quick missing;
           Alcotest.test_case "history searched" `Quick found;
-          Alcotest.test_case "one search of all" `Quick sought;
+          Alcotest.test_case "tabs suggested with the pages" `Quick sought;
+          Alcotest.test_case "suggestions for an address" `Quick suggested;
           Alcotest.test_case "bookmarks' names" `Quick names;
           Alcotest.test_case "tabs kept" `Quick reopened;
           Alcotest.test_case "what another program opens" `Quick opened;

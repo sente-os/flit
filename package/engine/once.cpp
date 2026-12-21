@@ -1,7 +1,8 @@
-// What std::call_once keeps for each thread, for code compiled by clang. Our
-// libstdc++ keeps it in the system's thread-locals, which clang on arm64 can
-// reach only by a relocation Haiku's loader does not know, so clang's
-// thread-locals are emulated, and these two with them. clang.cfg gives
+// What std::call_once keeps for each thread, for code compiled by clang. Haiku's
+// loader refuses a program with thread-locals of the initial-exec kind, which
+// mimalloc and Ladybird ask for, and on arm64 does not know the relocation clang
+// reaches others by, so clang's are emulated. Our libstdc++ keeps these two in
+// the system's own, so they are kept here instead. clang's configuration gives
 // __once_proxy, which reads them, the name it has here.
 namespace std {
 __thread void* __once_callable;

@@ -1,11 +1,15 @@
 --- a/unix/portfile.cmake
 +++ b/unix/portfile.cmake
-@@ -90,4 +90,12 @@
+@@ -90,4 +90,16 @@
  elseif(VCPKG_TARGET_IS_BSD)
      set(OPENSSL_ARCH BSD-nodef-generic64)
 +elseif(VCPKG_TARGET_IS_HAIKU)
 +    # OpenSSL names Haiku on Intel alone.
-+    set(OPENSSL_ARCH haiku-aarch64)
++    if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
++        set(OPENSSL_ARCH haiku-x86_64)
++    else()
++        set(OPENSSL_ARCH haiku-aarch64)
++    endif()
 +    vcpkg_replace_string("${SOURCE_PATH}/Configurations/50-haiku.conf" "    \"haiku-x86_64\" => {"
 +        "    \"haiku-aarch64\" => {\n        inherit_from     => [ \"haiku-common\" ],\n        bn_ops           => \"SIXTY_FOUR_BIT_LONG RC4_CHAR\",\n        asm_arch         => 'aarch64',\n        perlasm_scheme   => \"linux64\",\n    },\n    \"haiku-x86_64\" => {")
 +    # It includes this in every file, the assembler's too.

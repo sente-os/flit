@@ -5,17 +5,23 @@ DESCRIPTION="Browse the web with tabs, bookmarks, history and downloads, and \
 search them all at once. Plays video and sound, and can block adverts and \
 trackers."
 CATEGORIES="internetandnetwork"
-LICENSE="MIT;BSD (2-clause)" COPYRIGHT="2026 Sente"
+LICENSE="MIT;BSD (2-clause);BSD (3-clause);Apache v2;GNU LGPL v2.1;GNU LGPL v3;MPL v2.0" COPYRIGHT="2026 Sente"
 HOMEPAGE="https://getsente.io"
 . "$(dirname "$0")/../lib.sh"
 
 # Run from sente-os/packages, which has lib.sh: this folder is its
-# packages/flit, and this repository its src/flit. The engine is not built
-# here but put in engine-built/ first, as scripts/package.sh does.
+# packages/flit, and this repository its src/flit. The engine is not built here:
+# CI has built and kept it (scripts/engine.sh), or, to try another, it is what
+# scripts/package.sh puts in engine-built/.
 ocaml_program bin/flit.exe apps/Flit Flit.rdef Icon.rdef
 
 mkdir -p "$STAGE$PREFIX/lib/flit"
-cp -R engine-built/. "$STAGE$PREFIX/lib/flit/"
+if [ -d engine-built ]; then
+	cp -R engine-built/. "$STAGE$PREFIX/lib/flit/"
+else
+	curl -fsSL --retry 5 --retry-all-errors -o "$WORK/engine.tar.xz" "$(bash scripts/engine.sh url "$TARGET")"
+	tar -xJf "$WORK/engine.tar.xz" -C "$STAGE$PREFIX/lib/flit"
+fi
 
 deskbar_menu Flit
 create_package

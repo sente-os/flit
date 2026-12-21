@@ -21,6 +21,22 @@ type steer = Pause | Resume | Cancel | Retry | Forget
 type consent = Always | Once | Never | Later
 type permission = Camera | Geolocation | Microphone | Notifications
 
+(** How a page came: encrypted, from a site whose certificate was checked;
+    plain, for anyone on the way to read and change; or neither, as a file, an
+    error or a page not come yet. *)
+type safety = Encrypted | Plain | Unknown
+
+type connection = { safety : safety; origin : string }
+(** How the page of that [origin], as [https://a.org], came. It says nothing of
+    a page of another. *)
+
+type allowed = {
+  camera : consent;
+  microphone : consent;
+  notifications : consent;
+}
+(** What a page's site may use: [Later] if it is to ask. *)
+
 (** What sites are asked to be shown in. *)
 type colours = Light | Dark
 
@@ -55,6 +71,7 @@ type command =
   | Mute of tab  (** Or let it be heard again. *)
   | Open of tab * string  (** An address, or what to search for. *)
   | Reload of tab
+  | Refetch of tab  (** Reloads it with nothing taken from the copies kept. *)
   | Stop of tab
   | Go of tab * int  (** So many pages forward, or back if negative. *)
   | Shown of tab  (** The oldest of its frames not answered yet is copied. *)
@@ -64,6 +81,9 @@ type command =
   | Prompted of tab * string option  (** What was typed, if not cancelled. *)
   | Answer of tab * question * bool
   | Permit of tab * question * consent
+  | Let of tab * permission * consent * string
+      (** What the site of that origin may use from now on, for good: [Later],
+          it is to ask. [Once] is [Later]. *)
   | Chosen of tab * question * int option  (** The item, if one was. *)
   | Picked of tab * string list  (** The files a page asked for, if any. *)
   | Download of tab * string
@@ -123,6 +143,8 @@ type event =
   | Ready
   | Title of tab * string
   | Address of tab * string
+  | Connection of tab * connection
+  | Allowed of tab * allowed
   | Loading of tab * bool
   | History of tab * history
   | Frame of tab * Guitype.Live.frame

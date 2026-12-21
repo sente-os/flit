@@ -1,0 +1,202 @@
+(* What the site's picture, before its address, tells of and lets one set: how
+   its page came, and what the site may use. *)
+
+open Guitype
+module Protocol = Engine.Protocol
+module R = Reactive
+
+type safety = Protocol.safety
+
+(* The red of what is not safe, which reads on a light panel and a dark one. *)
+let red : Drawing.color = Rgb (Color.of_hex 0xd93a32)
+let green : Drawing.color = Rgb (Color.of_hex 0x2b9348)
+
+(* No more than the engine vouches for: it loads a page whose certificate it
+   refuses in no case, and no part of an encrypted page unencrypted. *)
+let says : safety -> string * string = function
+  | Encrypted -> ("Connection is secure", "Encrypted, with a valid certificate")
+  | Plain ->
+      ("Connection is not secure", "Others can read or change what you send")
+  | Unknown -> ("No connection to a site", "This page did not come from one")
+
+let tip safety = fst (says safety)
+
+let lock color ({ left; top; right; bottom } : Drawing.rect) =
+  let wide = right -. left and tall = bottom -. top in
+  let x part = left +. (wide *. part) and y part = top +. (tall *. part) in
+  let shackle : Drawing.path =
+    [
+      Move_to { x = x 0.28; y = y 0.5 };
+      Line_to { x = x 0.28; y = y 0.32 };
+      Curve_to
+        ( { x = x 0.28; y = y 0.02 },
+          { x = x 0.72; y = y 0.02 },
+          { x = x 0.72; y = y 0.32 } );
+      Line_to { x = x 0.72; y = y 0.5 };
+    ]
+  in
+  [
+    Drawing.stroke color ~width:(Float.max 1.5 (wide /. 9.)) shackle;
+    Drawing.fill color
+      (Drawing.rounded ~radius:(wide /. 12.)
+         { left = x 0.14; top = y 0.46; right = x 0.86; bottom = y 0.96 });
+  ]
+
+(* The line through it has the field's colour round it, to be seen on it. *)
+let struck ({ left; top; right; bottom } : Drawing.rect) =
+  let wide = right -. left in
+  let line color width : 'a Drawing.t =
+    Drawing.stroke ~ends:Round color ~width
+      [ Move_to { x = left; y = bottom }; Line_to { x = right; y = top } ]
+  in
+  [ line Document (wide /. 3.5); line red (wide /. 8.) ]
+
+(* The site's picture, marked if anyone on the way can read or change its
+   page. *)
+let picture ~(safety : safety) icon : Search_panel.picture =
+  match safety with
+  | Encrypted | Unknown -> Icon icon
+  | Plain ->
+      let draw (frame : Drawing.rect) =
+        let wide = frame.right -. frame.left in
+        let radius = wide *. 0.27 in
+        let x = frame.right -. (radius *. 0.8)
+        and y = frame.bottom -. (radius *. 0.8) in
+        let mark from upto =
+          Drawing.stroke ~ends:Round Document ~width:(radius /. 3.)
+            [
+              Move_to { x; y = y +. (radius *. from) };
+              Line_to { x; y = y +. (radius *. upto) };
+            ]
+        in
+        [
+          Drawing.icon icon frame;
+          Drawing.fill Panel (Drawing.circle { x; y } ~radius:(radius *. 1.2));
+          Drawing.fill red (Drawing.circle { x; y } ~radius);
+          mark (-0.5) 0.05;
+          mark 0.5 0.5;
+        ]
+      in
+      Drawn { draw }
+
+let tall = 4.
+let badge = 2.4
+let edge = 0.8
+let detail_size = 0.92
+
+(* A badge, and beside it how the page came. *)
+let connection ~safety () =
+  let text = edge +. badge +. 0.8 in
+  let width () =
+    let title, detail = says (R.get safety) in
+    let em = Drawing.font_size () in
+    let wide ?bold size text = Drawing.text_width ?bold ~size text /. em in
+    Float.max (wide ~bold:true em title) (wide (em *. detail_size) detail)
+    +. text +. (1.5 *. edge)
+  in
+  let draw safety (size : Drawing.size) =
+    let em = size.em in
+    let title, detail = says safety in
+    let middle = size.height /. 2. in
+    let center : Drawing.point =
+      { x = (edge +. (badge /. 2.)) *. em; y = middle }
+    in
+    let around half : Drawing.rect =
+      {
+        left = center.x -. half;
+        top = center.y -. half;
+        right = center.x +. half;
+        bottom = center.y +. half;
+      }
+    in
+    let color, glyph =
+      match (safety : safety) with
+      | Encrypted -> (green, lock green (around (0.65 *. em)))
+      | Plain ->
+          let frame = around (0.65 *. em) in
+          (red, lock Document_text frame @ struck frame)
+      | Unknown -> (Drawing.Document_text, Tab_bar.globe (around (0.65 *. em)))
+    in
+    Drawing.fill
+      (Mixed (Document, color, 0.14))
+      (Drawing.circle center ~radius:(badge /. 2. *. em))
+    :: glyph
+    @ [
+        Drawing.text ~bold:true Document_text ~size:em
+          { x = text *. em; y = middle -. (0.7 *. em) }
+          title;
+        Drawing.text History_page.muted ~size:(detail_size *. em)
+          { x = text *. em; y = middle +. (0.75 *. em) }
+          detail;
+      ]
+  in
+  Canvas.make ~width:(R.Derived width)
+    ~height:(R.Const (fun (_ : Drawing.size) -> tall))
+    ~grows:(R.Const Canvas.Wide)
+    ~draw:(R.Derived (fun () -> draw (R.get safety)))
+    ()
+
+let same (a : Protocol.consent) (b : Protocol.consent) =
+  match (a, b) with
+  | Always, Always | Once, Once | Never, Never | Later, Later -> true
+  | (Always | Once | Never | Later), _ -> false
+
+(* Being allowed once is the engine's to end, and is not chosen here. *)
+let choices ~refused (now : Protocol.consent) =
+  [
+    ((if refused then "Off in Settings" else "Ask"), Protocol.Later);
+    ("Allow", Always);
+    ("Block", Never);
+  ]
+  @ if same now Once then [ ("Allowed once", Protocol.Once) ] else []
+
+let make ~safety ~(allowed : Protocol.allowed R.accessor) ~refused ~on_let () =
+  let permission (what : Protocol.permission) name now =
+    let now () : Protocol.consent = now (R.get allowed) in
+    let menu =
+      Choice.make
+        ~choices:
+          (R.Derived
+             (fun () -> choices ~refused:((R.get refused) what) (now ())))
+        ~chosen:(R.Derived (fun () -> same (now ())))
+        ~on_choose:(fun answer -> on_let what answer)
+        ()
+    in
+    <Row spacing=(Ems 1.)>
+      <Label>name</Label> <Glue /> <Frame width=(Exactly 9.)>menu</Frame>
+    </Row>
+  in
+  let has_site () =
+    match (R.get safety : safety) with
+    | Encrypted | Plain -> true
+    | Unknown -> false
+  in
+  let white (size : Drawing.size) =
+    [
+      Drawing.fill Document
+        (Drawing.rounded
+           { left = 0.; top = 0.; right = size.width; bottom = size.height });
+    ]
+  in
+  <Backdrop draw=white>
+    <Column spacing=No_spacing>
+      (connection ~safety ())
+      <Show when_=(has_site ())>
+        (fun () ->
+          <Column spacing=No_spacing>
+            <Separator />
+            <Column
+              spacing=(Ems 0.5)
+              margin_left=(Ems edge)
+              margin_right=(Ems edge)
+              margin_top=(Ems edge)
+              margin_bottom=(Ems edge)>
+              (permission Camera "Camera" (fun now -> now.camera))
+              (permission Microphone "Microphone" (fun now -> now.microphone))
+              (permission Notifications "Notifications" (fun now ->
+                   now.notifications))
+            </Column>
+          </Column>)
+      </Show>
+    </Column>
+  </Backdrop>

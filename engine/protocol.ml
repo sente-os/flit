@@ -17,6 +17,15 @@ type steer = Pause | Resume | Cancel | Retry | Forget
 type consent = Always | Once | Never | Later
 type sound = Silent | Playing | Muted
 type permission = Camera | Geolocation | Microphone | Notifications
+
+type allowed = {
+  camera : consent;
+  microphone : consent;
+  notifications : consent;
+}
+
+type safety = Encrypted | Plain | Unknown
+type connection = { safety : safety; origin : string }
 type colours = Light | Dark
 type autoplay = Aloud | Quiet | Still
 
@@ -59,6 +68,7 @@ type command =
   | Mute of tab
   | Open of tab * string
   | Reload of tab
+  | Refetch of tab
   | Stop of tab
   | Go of tab * int
   | Shown of tab
@@ -68,6 +78,7 @@ type command =
   | Prompted of tab * string option
   | Answer of tab * question * bool
   | Permit of tab * question * consent
+  | Let of tab * permission * consent * string
   | Chosen of tab * question * int option
   | Picked of tab * string list
   | Download of tab * string
@@ -90,6 +101,8 @@ type event =
   | Ready
   | Title of tab * string
   | Address of tab * string
+  | Connection of tab * connection
+  | Allowed of tab * allowed
   | Loading of tab * bool
   | History of tab * history
   | Frame of tab * Live.frame
@@ -213,6 +226,7 @@ let line = function
   | Mute tab -> Printf.sprintf "mute %d" tab
   | Open (tab, address) -> Printf.sprintf "open %d %s" tab (on_one_line address)
   | Reload tab -> Printf.sprintf "reload %d" tab
+  | Refetch tab -> Printf.sprintf "refetch %d" tab
   | Stop tab -> Printf.sprintf "stop %d" tab
   | Go (tab, pages) -> Printf.sprintf "go %d %d" tab pages
   | Shown tab -> Printf.sprintf "shown %d" tab
@@ -227,6 +241,9 @@ let line = function
       Printf.sprintf "answer %d %d %d" tab question (Bool.to_int yes)
   | Permit (tab, question, answer) ->
       Printf.sprintf "permit %d %d %s" tab question (consent answer)
+  | Let (tab, what, answer, site) ->
+      Printf.sprintf "let %d %s %s %s" tab (permission_name what)
+        (consent answer) site
   | Chosen (tab, list, None) -> Printf.sprintf "chosen %d %d" tab list
   | Chosen (tab, list, Some item) ->
       Printf.sprintf "chosen %d %d %d" tab list item
@@ -346,6 +363,29 @@ let permission tab rest =
       Some (Permission (tab, question, name, unescape site))
   | _ -> None
 
+let allowed tab rest =
+  let consent = function
+    | "always" -> Some Always
+    | "once" -> Some Once
+    | "never" -> Some Never
+    | "later" -> Some Later
+    | _ -> None
+  in
+  match List.map consent (String.split_on_char ' ' rest) with
+  | [ Some camera; Some microphone; Some notifications ] ->
+      Some (Allowed (tab, { camera; microphone; notifications }))
+  | _ -> None
+
+let connection tab rest =
+  let safety, origin = cut rest in
+  Option.map
+    (fun safety -> Connection (tab, { safety; origin }))
+    (match safety with
+    | "encrypted" -> Some Encrypted
+    | "plain" -> Some Plain
+    | "unknown" -> Some Unknown
+    | _ -> None)
+
 let event line =
   let what, rest = cut line in
   if String.equal what "ready" then Some Ready
@@ -371,6 +411,8 @@ let event line =
               | "muted" -> Some Muted
               | _ -> None)
         | "permission", _ -> permission tab rest
+        | "connection", _ -> connection tab rest
+        | "allowed", _ -> allowed tab rest
         | "outside", _ ->
             let question, program = cut rest in
             Option.map

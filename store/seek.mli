@@ -12,13 +12,15 @@ val address : t -> string
 val equal : t -> t -> bool
 (** Whether both are the same tab, bookmark or visited page. *)
 
-val find :
+val suggest :
   string ->
   tabs:tab list ->
   bookmarks:Bookmarks.t list ->
   visits:History.page list ->
   t list
-(** The pages whose title or address holds every word of the text, whatever its
-    case: tabs, then bookmarks, then pages visited, the newest first. A page is
-    found once, as the first of these that it is. With no text, the tabs alone.
-*)
+(** What an address half typed may mean: of what has every word of it in its
+    title or address, up to three of the tabs, then the pages whose address
+    begins so, then the rest, the most visited before the others. A page is
+    there once, as the first of these it is, a site's pages of one title are
+    one, and there are no more than are gone through by eye: seven. Nothing
+    typed is nothing. *)
