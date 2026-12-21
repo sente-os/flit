@@ -1,5 +1,5 @@
 #!/bin/bash
-NAME=flit VERSION=0.1.0 REVISION=1
+NAME=flit VERSION=0.1.1 REVISION=1
 SUMMARY="A web browser"
 DESCRIPTION="Browse the web with tabs, bookmarks, history and downloads, and \
 search them all at once. Plays video and sound, and can block adverts and \

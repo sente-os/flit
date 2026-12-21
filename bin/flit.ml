@@ -48,7 +48,7 @@ let () =
     ~about:
       {
         name = "Flit";
-        version = "0.1.0";
+        version = "0.1.1";
         description =
           "A web browser. Based on the Ladybird browser's engine, copyright \
            the Ladybird contributors, under the BSD 2-Clause licence.";

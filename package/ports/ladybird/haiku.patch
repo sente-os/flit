@@ -166,23 +166,6 @@ index c05c7477..36115030 100644
  endif()
  
  # FIXME: Increase support for building targets on Windows
-diff --git a/Libraries/LibCompositing/CMakeLists.txt b/Libraries/LibCompositing/CMakeLists.txt
-index b8b6a52f..2939d2a4 100644
---- a/Libraries/LibCompositing/CMakeLists.txt
-+++ b/Libraries/LibCompositing/CMakeLists.txt
-@@ -60,10 +60,10 @@ target_link_libraries(LibCompositing PUBLIC LibWebCommon)
- target_link_libraries(LibCompositing PRIVATE LibCore LibGfx LibIPC LibThreading libcompositing_rust)
- 
- get_target_property(_libcompositing_rust_lib libcompositing_rust IMPORTED_LOCATION)
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     target_link_options(LibCompositing INTERFACE LINKER:--allow-multiple-definition)
- endif()
--if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
-     # The crate is an implementation detail of this library, and LibWeb carries its own copy of the
-     # same entry points. Keep the crate's symbols, including its copy of the Rust standard library,
-     # out of the dynamic symbol table: ELF symbol interposition would otherwise let the other Rust
 diff --git a/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs b/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs
 index 7ac56ce7..ff1c3d70 100644
 --- a/Libraries/LibCompositing/Rust/src/webgl/texture_upload.rs
@@ -321,24 +304,6 @@ index 3359cc25..0e87c524 100644
  
      #[cfg(target_os = "linux")]
      {
-diff --git a/Libraries/LibIPC/CMakeLists.txt b/Libraries/LibIPC/CMakeLists.txt
-index 6bfe8848..5145330b 100644
---- a/Libraries/LibIPC/CMakeLists.txt
-+++ b/Libraries/LibIPC/CMakeLists.txt
-@@ -35,11 +35,11 @@ endif()
- 
- ladybird_lib(LibIPC ipc)
- target_link_libraries(LibIPC PRIVATE LibCore LibThreading LibURL libipc_rust)
--if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
-     # NB: The crate is an implementation detail of this library, and other libraries carry their own copies of it. Keep
-     #     its symbols, including its copy of the Rust standard library, out of the dynamic symbol table, as ELF symbol
-     #     interposition would otherwise let the other copies in the process bind to this one.
-     target_link_options(LibIPC PRIVATE LINKER:--exclude-libs=liblibipc_rust.a)
--elseif (LINUX OR BSD)
-+elseif (LINUX OR BSD OR HAIKU)
-     target_link_options(LibIPC INTERFACE LINKER:--allow-multiple-definition)
- endif()
 diff --git a/Libraries/LibIPC/Rust/src/socket.rs b/Libraries/LibIPC/Rust/src/socket.rs
 index 47ed2c0c..1d423283 100644
 --- a/Libraries/LibIPC/Rust/src/socket.rs
@@ -356,7 +321,7 @@ index 47ed2c0c..1d423283 100644
  fn control_buffer_size(fd_count: usize) -> usize {
      // NB: CMSG_SPACE() only computes a size.
 diff --git a/Libraries/LibJS/CMakeLists.txt b/Libraries/LibJS/CMakeLists.txt
-index 8b6d2bb1..06bdfdd4 100644
+index 365c943d..b7c803c9 100644
 --- a/Libraries/LibJS/CMakeLists.txt
 +++ b/Libraries/LibJS/CMakeLists.txt
 @@ -82,7 +82,7 @@ if (LIBJS_FOLDED_INTO_LIBWEB)
@@ -368,33 +333,6 @@ index 8b6d2bb1..06bdfdd4 100644
          # The tool's copy of the runtime, with its Rust standard library, stays out of its dynamic symbol table, as the
          # copy in LibJS's own library does.
          target_link_options(LibJSStandalone INTERFACE
-@@ -132,11 +132,11 @@ function(import_js_runtime_program_crate)
-         $<TARGET_OBJECTS:LibJSObjects>
-         LibJSHeaders ${ARG_CRATE_NAME} AK LibCore LibGC LibSyntax LibTextCodec
-     )
--    if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
-+    if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
-         target_link_options(${ARG_CRATE_NAME}_libraries INTERFACE
-             "LINKER:--exclude-libs,$<TARGET_FILE_NAME:${ARG_CRATE_NAME}>"
-         )
--    elseif ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+    elseif ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-         target_link_options(${ARG_CRATE_NAME}_libraries INTERFACE LINKER:--allow-multiple-definition)
-     endif()
- endfunction()
-diff --git a/Libraries/LibJS/Rust/CMakeLists.txt b/Libraries/LibJS/Rust/CMakeLists.txt
-index 22335235..17849007 100644
---- a/Libraries/LibJS/Rust/CMakeLists.txt
-+++ b/Libraries/LibJS/Rust/CMakeLists.txt
-@@ -21,7 +21,7 @@ import_rust_crate(
- 
- # The runtime allocates its cells from LibGC, and its regex engine reads Unicode properties from LibUnicode.
- target_link_libraries(libjs_rust INTERFACE LibGC LibUnicode)
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     # The staticlib carries its own copy of the Rust standard library and of the Rust crates it shares with
-     # LibUnicode, whose exported symbols then appear twice in static ELF links.
-     target_link_options(libjs_rust INTERFACE LINKER:--allow-multiple-definition)
 diff --git a/Libraries/LibJS/Rust/src/runtime/bound_function.rs b/Libraries/LibJS/Rust/src/runtime/bound_function.rs
 index 1b2f0bb1..fe3a1ae9 100644
 --- a/Libraries/LibJS/Rust/src/runtime/bound_function.rs
@@ -532,18 +470,6 @@ index 5a566f2f..eb5d4867 100644
 +#[cfg(any(target_os = "linux", target_os = "haiku"))]
  pub mod system_ffmpeg_decoders;
  pub mod video_frames_awaiting_output;
-diff --git a/Libraries/LibRegex/CMakeLists.txt b/Libraries/LibRegex/CMakeLists.txt
-index 26828179..dbe50415 100644
---- a/Libraries/LibRegex/CMakeLists.txt
-+++ b/Libraries/LibRegex/CMakeLists.txt
-@@ -7,6 +7,6 @@ ladybird_lib(LibRegex regex EXPLICIT_SYMBOL_EXPORT)
- 
- import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libregex_rust FEATURES allocator FFI_HEADER RustFFI.h)
- target_link_libraries(LibRegex PRIVATE libregex_rust LibUnicode)
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     target_link_options(LibRegex INTERFACE LINKER:--allow-multiple-definition)
- endif()
 diff --git a/Libraries/LibThreading/ThreadPOSIX.cpp b/Libraries/LibThreading/ThreadPOSIX.cpp
 index 7367f3ac..2d30e67d 100644
 --- a/Libraries/LibThreading/ThreadPOSIX.cpp
@@ -760,19 +686,6 @@ index 3849b828..0c637327 100644
  )))]
  pub unsafe fn redirect_fault(_context: *mut libc::c_void) -> bool {
      false
-diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
-index abc001d6..41d72271 100644
---- a/Libraries/LibWeb/CMakeLists.txt
-+++ b/Libraries/LibWeb/CMakeLists.txt
-@@ -779,7 +779,7 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libweb_rust)
- target_link_libraries(LibWeb PRIVATE libweb_bindings_rust)
- get_target_property(_libweb_rust_lib libweb_bindings_rust IMPORTED_LOCATION)
- set_property(SOURCE HTML/Parser/HTMLParser.cpp APPEND PROPERTY OBJECT_DEPENDS ${_libweb_rust_lib})
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     target_link_options(LibWeb INTERFACE LINKER:--allow-multiple-definition)
- endif()
- 
 diff --git a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp b/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
 index a79c2dad..fe3176f4 100644
 --- a/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
@@ -923,18 +836,6 @@ index dcd5cf10..b42a1803 100644
      TRY(Core::System::listen(socket.native(), 16));
  
      return socket;
-diff --git a/Libraries/LibXML/CMakeLists.txt b/Libraries/LibXML/CMakeLists.txt
-index 25ab0f96..0a0384ae 100644
---- a/Libraries/LibXML/CMakeLists.txt
-+++ b/Libraries/LibXML/CMakeLists.txt
-@@ -7,6 +7,6 @@ ladybird_lib(LibXML xml EXPLICIT_SYMBOL_EXPORT)
- 
- import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libxml_rust FEATURES allocator FFI_HEADER RustFFI.h)
- target_link_libraries(LibXML PRIVATE libxml_rust)
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     target_link_options(LibXML INTERFACE LINKER:--allow-multiple-definition)
- endif()
 diff --git a/Meta/CMake/audio.cmake b/Meta/CMake/audio.cmake
 index 2fa79829..905a898d 100644
 --- a/Meta/CMake/audio.cmake
@@ -1036,7 +937,7 @@ index 6973df13..68059435 100644
  libunistring
  qtbase
 diff --git a/Meta/CMake/rust_crate.cmake b/Meta/CMake/rust_crate.cmake
-index a71ff570..96c1497d 100644
+index 18de6aa9..2ccace61 100644
 --- a/Meta/CMake/rust_crate.cmake
 +++ b/Meta/CMake/rust_crate.cmake
 @@ -103,7 +103,7 @@ function(import_rust_crate)
@@ -1047,6 +948,15 @@ index a71ff570..96c1497d 100644
 +    if ((LINUX OR BSD OR HAIKU) AND BUILD_SHARED_LIBS)
          # Otherwise ELF interposition binds the Rust symbols of every binary to the copy that was loaded first.
          target_link_options(${ARG_CRATE_NAME} INTERFACE "LINKER:--version-script=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rust_crate_symbols.map")
+     endif()
+@@ -112,7 +112,7 @@ function(import_rust_crate)
+         # Each staticlib carries its own copy of the Rust standard library and of the crates it shares with others.
+         if (MSVC)
+             target_link_options(${ARG_CRATE_NAME} INTERFACE LINKER:/FORCE:MULTIPLE)
+-        elseif (LINUX OR BSD)
++        elseif (LINUX OR BSD OR HAIKU)
+             target_link_options(${ARG_CRATE_NAME} INTERFACE LINKER:--allow-multiple-definition)
+         endif()
      endif()
 diff --git a/Meta/CMake/use_linker.cmake b/Meta/CMake/use_linker.cmake
 index 3513ea5f..373dfd8d 100644
@@ -1169,19 +1079,6 @@ index e78c6088..ad862375 100644
  elseif (NOT WIN32)
      if (LINUX AND NOT ANDROID)
          pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
-diff --git a/Services/Compositor/CMakeLists.txt b/Services/Compositor/CMakeLists.txt
-index 1f02f7b0..a9eb492d 100644
---- a/Services/Compositor/CMakeLists.txt
-+++ b/Services/Compositor/CMakeLists.txt
-@@ -64,7 +64,7 @@ target_link_libraries(Compositor PRIVATE compositorservice LibCore LibGfx LibMai
- # OpenGL framework pulled in by Skia.
- target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderClient LibIPC LibMediaCodecs LibCompositing compositor_core ${ANGLE_TARGETS} skia)
- 
--if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-+if ((LINUX OR BSD OR HAIKU) AND NOT BUILD_SHARED_LIBS)
-     target_link_options(compositorservice INTERFACE LINKER:--allow-multiple-definition)
- endif()
- 
 diff --git a/Services/Compositor/OpenGLContext.cpp b/Services/Compositor/OpenGLContext.cpp
 index 7d9acb02..04c4e9da 100644
 --- a/Services/Compositor/OpenGLContext.cpp
@@ -1459,10 +1356,10 @@ index 4d37df1d..5eb86033 100644
  #endif
  
 diff --git a/Tests/LibMedia/CMakeLists.txt b/Tests/LibMedia/CMakeLists.txt
-index 7e52b9ae..16adb3a4 100644
+index fc30b5ba..3435035b 100644
 --- a/Tests/LibMedia/CMakeLists.txt
 +++ b/Tests/LibMedia/CMakeLists.txt
-@@ -28,7 +28,7 @@ endif()
+@@ -26,7 +26,7 @@ endif()
  
  target_link_libraries(TestLibMedia PRIVATE LibAudio LibFileSystem LibGfx LibIPC LibMedia LibMediaCodecs LibThreading)
  # The header of FFmpegChannelLayout includes FFmpeg's headers.
