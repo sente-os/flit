@@ -1,5 +1,15 @@
 (library
  (name flit_screens)
- (libraries guitype guitype.haiku engine store eio eio_main logs ptime unix)
+ (libraries
+  guitype
+  guitype.haiku
+  engine
+  store
+  eio
+  eio_main
+  logs
+  mtime
+  ptime
+  unix)
  (preprocess
   (pps ppx_guitype)))

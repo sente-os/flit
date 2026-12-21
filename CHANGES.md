@@ -1,5 +1,19 @@
 # Changes
 
+## 0.1.2 (2026-12-21)
+
+A link opened from another program brings Flit to the front.
+
+### New
+
+- A tab shows a turning ring in place of its site's icon while its page loads.
+
+### Fixed
+
+- Flit comes to the front when another program opens a link in it: it stayed
+  behind that program, as if nothing had happened.
+- The star of a bookmark is whole: its right end was cut off.
+
 ## 0.1.1 (2026-12-21)
 
 Pages that a site shuts in a sandbox stay in it.
@@ -33,6 +47,4 @@ The first release: a web browser in Haiku's own windows, tabs and controls.
 
 ### Known
 
-- Closing Flit while a video plays can leave the system unable to start a
-  browser until it is restarted.
 - There is no printing, no private window and no keeping of passwords yet.

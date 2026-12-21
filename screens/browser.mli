@@ -12,6 +12,7 @@ val make :
   engine:engine ->
   notify:(id:string -> title:string -> opens:string option -> string -> unit) ->
   now:(unit -> Ptime.t) ->
+  mono_clock:_ Eio.Time.Mono.t ->
   icons:string ->
   settings:string ->
   cache:string ->

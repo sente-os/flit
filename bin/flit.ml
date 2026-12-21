@@ -48,7 +48,7 @@ let () =
     ~about:
       {
         name = "Flit";
-        version = "0.1.1";
+        version = Version.number;
         description =
           "A web browser. Based on the Ladybird browser's engine, copyright \
            the Ladybird contributors, under the BSD 2-Clause licence.";
@@ -58,6 +58,6 @@ let () =
       install_file_type ();
       Flit_screens.Browser.make ~app:signature
         ~engine:{ send = Engine.send engine; run }
-        ~notify ~now:Ptime_clock.now
+        ~notify ~now:Ptime_clock.now ~mono_clock:env#mono_clock
         ~icons:(Filename.concat folder "icons")
         ~settings ~cache ())
