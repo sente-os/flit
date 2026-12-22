@@ -1,5 +1,14 @@
 # Changes
 
+## 0.1.3 (2026-12-22)
+
+Its package links to its source.
+
+### Changed
+
+- The package names its repository on GitHub as its homepage first, which
+  HaikuDepot links to, and getsente.io second.
+
 ## 0.1.2 (2026-12-21)
 
 A link opened from another program brings Flit to the front.
