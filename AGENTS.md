@@ -66,7 +66,10 @@ scripts/    the engine's source opened and saved, Flit packaged and tried
 - **What is said of a connection is what the engine vouches for, and no more**,
   and only of the page shown.
 - **Flit is its own product**, as Ladybird's policy on its name asks
-  (ladybird.org/trademark): its name and logo are in About and the README's
-  credits alone.
+  (ladybird.org/trademark): it has a name and a logo of its own, and is never
+  made to look official. That it is based on Ladybird is said at once, in the
+  first sentence of the README and of its page on getsente.io, in those words,
+  which the policy allows; About and the README's credits say whose Ladybird
+  is.
 - **H.264, H.265 and AAC are the system's**: the engine's own FFmpeg leaves
   them out, and it opens the system's `libavcodec` for them. Never bundle them.
