@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Flit is in OCaml and C++: a web browser for Haiku and air/OS, its interface on
-guitype and its engine Ladybird's.
+Flit is in OCaml and C++: a web browser for Haiku, its interface on guitype
+and its engine Ladybird's.
 
 What it is to be, what is missing and its known faults are its PRD,
 `prd/flit.md` in Sente's workbench. Read it before choosing what to do next or
