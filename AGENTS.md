@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Flit is in OCaml and C++: a web browser for Haiku and air/OS, its interface on
-guitype and its engine Ladybird's.
+Flit is in OCaml and C++: a web browser for Haiku, its interface on guitype
+and its engine Ladybird's.
 
 What it is to be, what is missing and its known faults are its PRD,
 `prd/flit.md` in Sente's workbench. Read it before choosing what to do next or
@@ -51,8 +51,8 @@ scripts/    the engine's source opened and saved, Flit packaged and tried
 
 ## Rules
 
-- **Plain Haiku comes first**, as released, on x86_64. A fault of the system's
-  that Flit runs into is got round in Flit, with no help from air/OS.
+- **Haiku on x86_64 and air/OS on arm64 alike**, as released: neither comes
+  first, as Sente's AGENTS.md has it.
 - **Only the bridge speaks Ladybird's protocol**, which is private and changes
   often. OCaml sees the bridge's own, which does not change with it.
 - **The engine's patch stays small**: what Haiku needs and the build without

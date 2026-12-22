@@ -4,9 +4,8 @@ SUMMARY="A web browser"
 DESCRIPTION="Browse the web with tabs, bookmarks, history and downloads, and \
 search them all at once. Plays video and sound, and can block adverts and \
 trackers."
-CATEGORIES="internetandnetwork"
 LICENSE="MIT;BSD (2-clause);BSD (3-clause);Apache v2;GNU LGPL v2.1;GNU LGPL v3;MPL v2.0" COPYRIGHT="2026 Sente"
-HOMEPAGE="https://getsente.io"
+HOMEPAGE="https://github.com/sente-os/flit https://getsente.io"
 . "$(dirname "$0")/../lib.sh"
 
 # Run from sente-os/packages, which has lib.sh: this folder is its
