@@ -101,6 +101,26 @@ type command =
   | Find_next of tab
   | Find_previous of tab
   | Find_end of tab
+  | Tabs of tab list * int
+      (** Those of the window, in order, and the place of the one shown, from 0:
+          what extensions are told of. *)
+  | Arranged of question
+      (** What was asked before that {!constructor-Arrange} is done, and
+          {!constructor-Tabs} told of it. *)
+  | Install of string  (** The extension in that file. *)
+  | Enable of string * bool  (** Whether the extension is to run. *)
+  | Review of string
+      (** One that is [to_review] is to be agreed to: {!constructor-Offered}
+          comes. *)
+  | Remove of string  (** The extension, and what it keeps. *)
+  | Options of tab * string
+      (** The extension's own settings are to open, in a tab beside that one. *)
+  | Accept of question * bool  (** Whether it is to be installed. *)
+  | Grant of question * bool  (** Whether an extension may do more. *)
+  | Press of tab * string
+      (** The extension's button was pressed, with the tab shown. *)
+  | Popup_shown of tab  (** It is on the screen, and may be typed in. *)
+  | Popup_closed of tab
 
 type history = { back : bool; forward : bool }
 (** Whether there is a page to go back to, and one to go forward to. *)
@@ -138,6 +158,45 @@ type sound = Silent | Playing | Muted
 
 type notice = { title : string; text : string; site : string }
 (** A notification a site shows. *)
+
+type installed = {
+  id : string;
+  name : string;
+  version : string;
+  enabled : bool;
+  to_review : bool;
+  waits : bool;
+  has_options : bool;
+  trouble : string option;
+  may : string;
+}
+(** An extension there is: one [to_review] does not run until what it may do is
+    agreed to; one that [waits] has a new version, which runs from the next
+    start; [trouble] is why it does not run, if it should; [may] says what it
+    may do. *)
+
+type badge = {
+  text : string;
+  ground : Guitype.Color.t option;
+  ink : Guitype.Color.t option;
+}
+(** A few letters on a button, and their colours, if the extension chose any. *)
+
+type button = {
+  extension : string;
+  tab : tab option;
+  name : string;
+  picture : string option;
+  badge : badge option;
+  enabled : bool;
+  page_only : bool;
+}
+(** An extension's button: what it shows with [tab], or with any that has none
+    of its own. Its picture is a file; one that is [page_only] is there only
+    while it is [enabled]. *)
+
+type extent = { across : int; down : int }
+(** A popup's size, in points. *)
 
 type event =
   | Ready
@@ -183,6 +242,25 @@ type event =
           title changes. *)
   | Icon of tab * string option  (** Its site's icon, a picture file. *)
   | Trouble of string
+  | Move of tab * int  (** An extension moves it to that place, from 0. *)
+  | Select of tab  (** An extension shows it. *)
+  | Arrange of question
+      (** An extension waits for what was asked until now to be done. *)
+  | Offered of question * bool * string
+      (** Is this extension to be installed, or updated if [true]? The text says
+          what it may do. *)
+  | Asks_more of question * string
+      (** May an extension do what the text says too? *)
+  | Pick_extension  (** A file to install one from is to be chosen. *)
+  | Buttons of button list  (** All there are now. *)
+  | Installed of installed list  (** All there are now. *)
+  | Popup of tab * tab * extent * string
+      (** The extension opens a popup from its button, with the second tab
+          shown: a page as a tab's is, not to be shown yet. *)
+  | Popup_size of tab * extent
+  | Popup_ready of tab  (** It is to be shown. *)
+  | Popup_gone of tab
+  | Told of string * string  (** Of an extension: a title, and a text. *)
 
 val line : command -> string
 (** The command's line, with no newline. A newline in an address is a space. *)

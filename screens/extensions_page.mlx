@@ -1,0 +1,343 @@
+open Guitype
+module R = Reactive
+module Protocol = Engine.Protocol
+
+type fetch =
+  ?on_progress:(int -> unit) -> url:string -> string -> (unit, string) result
+
+type listing = Asking | Found of Catalogue.extension list | Failed of string
+
+(* One with no picture has a package's. *)
+let no_picture : Icon.source = Type "application/x-vnd.haiku-package"
+
+(* Long enough that a word being typed is not asked for letter by letter. *)
+let pause = Mtime.Span.(300 * ms)
+
+let people users =
+  if users >= 1_000_000 then
+    Printf.sprintf "%.1f million users" (Float.of_int users /. 1e6)
+  else if users >= 1_000 then Printf.sprintf "%d,000 users" (users / 1_000)
+  else if users = 1 then "1 user"
+  else Printf.sprintf "%d users" users
+
+let standing ({ rating; users; _ } : Catalogue.extension) =
+  if rating > 0. then Printf.sprintf "%.1f ★, %s" rating (people users)
+  else people users
+
+(* An arrow down to a line. *)
+let arrow ~hovered:_ ({ width; height; em; _ } : Drawing.size) =
+  let at x y : Drawing.point =
+    { x = (width /. 2.) +. (x *. em); y = (height /. 2.) +. (y *. em) }
+  in
+  let line first rest : Drawing.path =
+    Move_to first :: List.map (fun point -> Drawing.Line_to point) rest
+  in
+  [
+    Drawing.stroke Link ~width:(em /. 9.)
+      (line (at 0. (-0.4)) [ at 0. 0.15 ]
+      @ line (at (-0.24) (-0.08)) [ at 0. 0.16; at 0.24 (-0.08) ]
+      @ line (at (-0.36) 0.4) [ at 0.36 0.4 ]);
+  ]
+
+let cards : For.layout = Bounded_grid { width = 24.; most_columns = 2 }
+let is id (extension : Catalogue.extension) = String.equal extension.id id
+
+let says
+    ({ version; enabled; to_review; waits; trouble; _ } : Protocol.installed) =
+  match trouble with
+  | Some why when enabled -> why
+  | Some _ | None ->
+      if to_review then "Off until you agree to what it may do"
+      else if waits then version ^ ", updated once Flit is started again"
+      else if enabled then version
+      else version ^ ", off"
+
+let installed_card ~icon ~updates ~in_toolbar ~on_toolbar ~on_update ~on_options
+    ~on_page ~tell extension =
+  let now () : Protocol.installed = R.get extension in
+  let id = (R.untrack now).id in
+  let remove () =
+    App.fork (fun () ->
+        let text =
+          Printf.sprintf "Remove %s?\n\nWhat it keeps in Flit is deleted too."
+            (now ()).name
+        in
+        let buttons = [ ("Cancel", false); ("Remove", true) ] in
+        if Dialog.alert ~text ~buttons () then tell (Protocol.Remove id))
+  in
+  let is_there () = Option.value (R.get in_toolbar) ~default:false in
+  let items () =
+    [
+      ((if (now ()).to_review then [] else [ ("On", `On) ])
+      @ (if (now ()).has_options then [ ("Settings", `Settings) ] else [])
+      @
+      if Option.is_some (R.get in_toolbar) then [ ("In toolbar", `Toolbar) ]
+      else []);
+      [ ("Remove…", `Remove) ];
+    ]
+  in
+  <Tile
+    icon=(R.get icon)
+    icon_size=32.
+    on_click=(fun () ->
+               if (now ()).has_options then on_options () else on_page ())>
+    <Tile.Name>(now ()).name</Tile.Name>
+    <Row>
+      (Own_page.muted (R.Derived (fun () -> says (now ()))))
+      <Show when_=(R.get updates && not (now ()).waits)>
+        (fun () ->
+          Own_page.control <Button on_click=on_update>"Update"</Button>)
+      </Show>
+      <Show when_=(now ()).to_review>
+        (fun () ->
+          Own_page.control
+            <Button on_click=(fun () -> tell (Protocol.Review id))>
+              "Review…"
+            </Button>)
+      </Show>
+      <More_button
+        items=(items ())
+        marked=(let there = is_there () in
+                let on = (now ()).enabled in
+                function
+                | `On -> on
+                | `Toolbar -> there
+                | `Settings | `Remove -> false)
+        on_choose=(function
+                    | `On -> tell (Protocol.Enable (id, not (now ()).enabled))
+                    | `Settings -> on_options ()
+                    | `Toolbar -> on_toolbar (not (is_there ()))
+                    | `Remove -> remove ())
+      />
+    </Row>
+  </Tile>
+
+let make ~(fetch : fetch) ~mono_clock ~folder ~shown ~installed ~picture
+    ~in_toolbar ~on_toolbar ~tell ~on_options ~on_visit ~on_file () =
+  let query, set_query = R.create_signal ~equals:String.equal "" in
+  let listing, set_listing = R.create_signal Asking in
+  let newest, set_newest = R.create_signal [] in
+  (* The files of the catalogue's pictures that have come. *)
+  let pictures, set_pictures = R.create_signal [] in
+  (* How much has come of what is being installed. *)
+  let coming, set_coming = R.create_signal [] in
+  let kept address kind =
+    Filename.concat folder (Digest.to_hex (Digest.string address) ^ kind)
+  in
+  let draw_icons found =
+    let get ({ icon; _ } : Catalogue.extension) =
+      Option.iter
+        (fun url ->
+          let file = kept url ".png" in
+          let here = Sys.file_exists file || Result.is_ok (fetch ~url file) in
+          if here then R.update set_pictures (List.cons file))
+        icon
+    in
+    Eio.Fiber.List.iter ~max_fibers:4 get found
+  in
+  let ask address =
+    let file = kept address ".json" in
+    match fetch ~url:address file with
+    | Error _ as error -> error
+    | Ok () -> (
+        match In_channel.with_open_bin file In_channel.input_all with
+        | exception Sys_error why -> Error why
+        | answer ->
+            Sys.remove file;
+            Result.map_error
+              (fun `Unreadable -> "Its answer could not be read.")
+              (Catalogue.read answer))
+  in
+  let asked = ref 0 in
+  let look ~after =
+    incr asked;
+    let mine = !asked in
+    let is_last () = mine = !asked in
+    App.fork (fun () ->
+        Option.iter (Eio.Time.Mono.sleep_span mono_clock) after;
+        if is_last () then
+          let address =
+            match String.trim (R.get query) with
+            | "" -> Catalogue.recommended
+            | text -> Catalogue.search text
+          in
+          let answer = ask address in
+          if is_last () then
+            match answer with
+            | Error why -> R.set set_listing (Failed why)
+            | Ok found ->
+                R.set set_listing (Found found);
+                draw_icons found)
+  in
+  let search text =
+    R.set set_query text;
+    look ~after:(Some pause)
+  in
+  let again () =
+    R.set set_listing Asking;
+    look ~after:None
+  in
+  let is_new = ref true in
+  R.create_effect (fun () ->
+      if R.get shown && !is_new then (
+        is_new := false;
+        look ~after:None));
+  let ids =
+    R.create_memo ~equals:(List.equal String.equal) (fun () ->
+        List.map (fun ({ id; _ } : Protocol.installed) -> id) (R.get installed))
+  in
+  R.create_effect (fun () ->
+      match R.get ids with
+      | _ :: _ as ids when R.get shown ->
+          App.fork (fun () ->
+              match ask (Catalogue.named ids) with
+              | Error why ->
+                  Logs.warn (fun m -> m "no updates were looked for: %s" why)
+              | Ok found ->
+                  R.set set_newest found;
+                  draw_icons found)
+      | _ -> ());
+  let install (extension : Catalogue.extension) =
+    let { Catalogue.id; name; file = url; size; _ } = extension in
+    let others = List.filter (fun (other, _) -> not (String.equal other id)) in
+    let is_at part =
+      R.update set_coming (fun all -> (id, part) :: others all)
+    in
+    is_at 0.;
+    App.fork (fun () ->
+        let file = kept url ".xpi" in
+        let on_progress got =
+          is_at (Float.of_int got /. Float.of_int (Int.max 1 size))
+        in
+        let result = fetch ~on_progress ~url file in
+        R.update set_coming others;
+        match result with
+        | Ok () -> tell (Protocol.Install file)
+        | Error why ->
+            Dialog.tell ~kind:Warning
+              (Printf.sprintf "%s was not installed: %s" name why))
+  in
+  let icon_of id (listed : Catalogue.extension option) : Icon.source =
+    let from_catalogue =
+      Option.bind listed (fun { Catalogue.icon; _ } ->
+          Option.bind icon (fun url ->
+              let file = kept url ".png" in
+              if List.exists (String.equal file) (R.get pictures) then Some file
+              else None))
+    in
+    match (from_catalogue, picture id) with
+    | Some file, _ | None, Some file -> Picture file
+    | None, None -> no_picture
+  in
+  let own extension =
+    let now () : Protocol.installed = R.get extension in
+    let id = (R.untrack now).id in
+    let listed () = List.find_opt (is id) (R.get newest) in
+    let update () =
+      match listed () with
+      | Some listed
+        when Catalogue.is_newer listed.version ~than:(now ()).version ->
+          Some listed
+      | Some _ | None -> None
+    in
+    installed_card
+      ~icon:(R.Derived (fun () -> icon_of id (listed ())))
+      ~updates:
+        (R.Derived
+           (fun () ->
+             Option.is_some (update ())
+             && not (List.mem_assoc id (R.get coming))))
+      ~in_toolbar:(R.Derived (fun () -> in_toolbar id))
+      ~on_toolbar:(on_toolbar id)
+      ~on_update:(fun () -> Option.iter install (update ()))
+      ~on_options:(fun () -> on_options id)
+      ~on_page:(fun () ->
+        Option.iter
+          (fun ({ page; _ } : Catalogue.extension) -> on_visit page)
+          (listed ()))
+      ~tell extension
+  in
+  let card extension =
+    let now () : Catalogue.extension = R.get extension in
+    let is_installed () = List.exists (String.equal (now ()).id) (R.get ids) in
+    <Tile
+      icon=(icon_of (now ()).id (Some (now ())))
+      icon_size=32.
+      on_click=(fun () -> on_visit (now ()).page)>
+      <Tile.Name>(now ()).name</Tile.Name>
+      <Tile.Text>(now ()).summary</Tile.Text>
+      <Row>
+        <Tile.Text>
+          (if is_installed () then "Installed" else standing (now ()))
+        </Tile.Text>
+        <Show when_=(not (is_installed ()))>
+          (fun () ->
+            <Icon_button
+              sign=arrow
+              tip=("Install " ^ (now ()).name)
+              progress=(match List.assoc_opt (now ()).id (R.get coming) with
+                       | Some part -> Icon_button.Filled part
+                       | None -> Ready)
+              on_click=(fun () -> install (now ()))
+            />)
+        </Show>
+      </Row>
+    </Tile>
+  in
+  let found () =
+    match R.get listing with Found found -> found | Asking | Failed _ -> []
+  in
+  let instead () =
+    match R.get listing with
+    | Asking -> Some "Asking Mozilla's catalogue…"
+    | Failed why -> Some ("Mozilla's catalogue did not answer. " ^ why)
+    | Found [] -> Some "Nothing was found."
+    | Found (_ :: _) -> None
+  in
+  let failed () =
+    match R.get listing with Failed _ -> true | Asking | Found _ -> false
+  in
+  Own_page.make ~title:"Extensions"
+    ~tools:[ <Search text=(R.get query) on_change=search /> ]
+    [
+      <Show when_=(not (List.is_empty (R.get installed)))>
+        (fun () ->
+          <Column>
+            <Heading>"Installed"</Heading>
+            <For
+              layout=cards
+              key=(fun ({ id; _ } : Protocol.installed) -> id)
+              each=(R.get installed)>
+              own
+            </For>
+          </Column>)
+      </Show>;
+      <Column>
+        <Heading>
+          (if String.equal (String.trim (R.get query)) "" then
+             "Recommended by Mozilla"
+           else "Found")
+        </Heading>
+        <Show when_=(Option.is_some (instead ()))>
+          (fun () ->
+            <Row>
+              (Own_page.muted
+                 (R.Derived (fun () -> Option.value (instead ()) ~default:"")))
+              <Show when_=(failed ())>
+                (fun () -> <Button on_click=again>"Try again"</Button>)
+              </Show>
+            </Row>)
+        </Show>
+        <For
+          layout=cards
+          key=(fun ({ id; _ } : Catalogue.extension) -> id)
+          each=(found ())>
+          card
+        </For>
+      </Column>;
+      <Row>
+        (Own_page.muted
+           (R.Const "These are made for Firefox, and some may not work in Flit."))
+        <Button on_click=on_file>"Install from a file…"</Button>
+      </Row>;
+    ]

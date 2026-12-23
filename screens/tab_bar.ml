@@ -48,12 +48,6 @@ let spot ~em square =
 let line color (a : Drawing.point) (b : Drawing.point) =
   Drawing.stroke color ~width:2. [ Move_to a; Line_to b ]
 
-let cross color ({ left; top; right; bottom } : Drawing.rect) =
-  [
-    line color { x = left; y = top } { x = right; y = bottom };
-    line color { x = left; y = bottom } { x = right; y = top };
-  ]
-
 let plus ({ left; top; right; bottom } : Drawing.rect) =
   let x = (left +. right) /. 2. and y = (top +. bottom) /. 2. in
   [
@@ -117,40 +111,6 @@ let before ~em place = function
 let middle ~front (size : Drawing.size) =
   (size.height /. 2.) +. if front then 0.5 else 2.5
 
-(* A loudspeaker, and what comes out of it, or a line through it. *)
-let speaker ~muted ({ left; top; right; bottom } : Drawing.rect) =
-  let wide = right -. left and y = (top +. bottom) /. 2. in
-  let x part = left +. (wide *. part) and up part = y -. (wide *. part) in
-  let down part = y +. (wide *. part) in
-  let wave part : Drawing.path =
-    [
-      Move_to { x = x (0.5 +. (part /. 2.)); y = up part };
-      Curve_to
-        ( { x = x (0.6 +. part); y = up (part /. 2.) },
-          { x = x (0.6 +. part); y = down (part /. 2.) },
-          { x = x (0.5 +. (part /. 2.)); y = down part } );
-    ]
-  in
-  Drawing.fill Panel_text
-    [
-      Move_to { x = x 0.; y = up 0.16 };
-      Line_to { x = x 0.2; y = up 0.16 };
-      Line_to { x = x 0.46; y = up 0.4 };
-      Line_to { x = x 0.46; y = down 0.4 };
-      Line_to { x = x 0.2; y = down 0.16 };
-      Line_to { x = x 0.; y = down 0.16 };
-      Close;
-    ]
-  ::
-  (if muted then
-     cross Panel_text
-       ({ left = x 0.62; top = up 0.18; right = x 0.98; bottom = down 0.18 }
-         : Drawing.rect)
-   else
-     List.map
-       (fun part -> Drawing.stroke Panel_text ~width:1.5 (wave part))
-       [ 0.2; 0.4 ])
-
 let on_tab ~(size : Drawing.size) ~front ~hovered
     (({ left; right; _ } : Drawing.rect), { value; title; mark; sound }) =
   let em = size.em in
@@ -168,7 +128,11 @@ let on_tab ~(size : Drawing.size) ~front ~hovered
   let heard = close -. (1.6 *. em) in
   let speaker ~muted =
     [ Drawing.area (square ~em ~middle ~side:1.5 heard) (Mute value) ]
-    |> List.append (speaker ~muted (square ~em ~middle ~side:1. heard))
+    |> List.cons
+         (Guitype.Sign.draw
+            (if muted then Volume_off else Volume)
+            Panel_text
+            (square ~em ~middle ~side:1.2 heard))
   in
   let sound, text_end =
     match sound with
@@ -183,10 +147,12 @@ let on_tab ~(size : Drawing.size) ~front ~hovered
         { x = start; y = middle } title;
     ]
   @ (if hovered then [ spot ~em (square ~em ~middle ~side:1.25 close) ] else [])
-  @ cross
-      (if hovered then Panel_text else grey)
-      (square ~em ~middle ~side:0.6 close)
-  @ [ Drawing.area (square ~em ~middle ~side:1.7 close) (Close value) ]
+  @ [
+      Guitype.Sign.draw Cross
+        (if hovered then Panel_text else grey)
+        (square ~em ~middle ~side:1.1 close);
+      Drawing.area (square ~em ~middle ~side:1.7 close) (Close value);
+    ]
 
 (* The tab at a place along the row, and its left edge. *)
 let tab_at ~size tabs x =

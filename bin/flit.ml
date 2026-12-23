@@ -31,6 +31,7 @@ let () =
   and settings = system_folder Settings
   and cache = system_folder Cache in
   Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
   let engine = Engine.create () in
   let run heard =
     Engine.run engine env#process_mgr ~environment:(Unix.environment ()) ~folder
@@ -44,20 +45,35 @@ let () =
       ~log:Eio.Path.(env#fs / cache / "Flit" / "engine.log")
       heard
   in
-  App.main ~id:signature
-    ~about:
-      {
-        name = "Flit";
-        version = Version.number;
-        description =
-          "A web browser. Based on the Ladybird browser's engine, copyright \
-           the Ladybird contributors, under the BSD 2-Clause licence.";
-        maker = "Sente";
-        since = 2026;
-      } (fun () ->
+  let about : App.about =
+    {
+      name = "Flit";
+      version = Version.number;
+      description =
+        "A web browser. Based on the Ladybird browser's engine, copyright the \
+         Ladybird contributors, under the BSD 2-Clause licence.";
+      maker = "Sente";
+      since = 2026;
+    }
+  in
+  let web =
+    Guitype_web.create ~sw ~net:env#net ~mono_clock:env#mono_clock ~about
+  in
+  let fetch ?on_progress ~url file =
+    (* An extension may be tens of megabytes. *)
+    match
+      Guitype_web.download web
+        ~timeout:Mtime.Span.(10 * min)
+        ?on_progress ~url file
+    with
+    | Ok Fetched -> Ok ()
+    | Ok Not_found -> Error "It is no longer there."
+    | Error (`Download _ as error) -> Error (Guitype_web.error_to_string error)
+  in
+  App.main ~id:signature ~about (fun () ->
       install_file_type ();
       Flit_screens.Browser.make ~app:signature
         ~engine:{ send = Engine.send engine; run }
         ~notify ~now:Ptime_clock.now ~mono_clock:env#mono_clock
         ~icons:(Filename.concat folder "icons")
-        ~settings ~cache ())
+        ~settings ~cache ~fetch ())

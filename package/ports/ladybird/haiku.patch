@@ -801,6 +801,19 @@ index b180a706..82c3fe85 100644
  }
  
  void Application::apply_content_blocker_settings()
+diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
+index e54cc3b5..d7b95aec 100644
+--- a/Libraries/LibWebView/Application.h
++++ b/Libraries/LibWebView/Application.h
+@@ -265,6 +265,8 @@ public:
+     virtual OwnPtr<ExtensionPopup> create_extension_popup(ViewImplementation& owner_view, String extension_id);
+     // An extension was loaded.
+     virtual void extensions_did_change() { }
++    // Called when what about:extensions lists changes.
++    virtual void installed_extensions_did_change() { }
+     // Asks the user whether to install the extension, which the UI answers with answer_extension_install(). A browser
+     // without a UI installs nothing.
+     virtual void show_extension_install_prompt(ExtensionInstallPrompt const&);
 diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
 index fbd02f8e..047387e6 100644
 --- a/Libraries/LibWebView/CMakeLists.txt
@@ -836,6 +849,57 @@ index dcd5cf10..b42a1803 100644
      TRY(Core::System::listen(socket.native(), 16));
  
      return socket;
+diff --git a/Libraries/LibWebView/WebUI/ExtensionsUI.cpp b/Libraries/LibWebView/WebUI/ExtensionsUI.cpp
+index a5c187ff..1593a5c5 100644
+--- a/Libraries/LibWebView/WebUI/ExtensionsUI.cpp
++++ b/Libraries/LibWebView/WebUI/ExtensionsUI.cpp
+@@ -91,9 +91,10 @@ void ExtensionsUI::installed_extensions_changed()
+         if (page->has_client())
+             page->load_extensions();
+     }
++    Application::the().installed_extensions_did_change();
+ }
+ 
+-void ExtensionsUI::load_extensions()
++JsonArray ExtensionsUI::installed_extensions()
+ {
+     JsonArray extensions;
+     for (auto const& extension : Application::extension_registry().installed()) {
+@@ -130,7 +131,12 @@ void ExtensionsUI::load_extensions()
+         }
+         extensions.must_append(move(object));
+     }
+-    async_send_message("loadExtensions"sv, move(extensions));
++    return extensions;
++}
++
++void ExtensionsUI::load_extensions()
++{
++    async_send_message("loadExtensions"sv, installed_extensions());
+ }
+ 
+ }
+diff --git a/Libraries/LibWebView/WebUI/ExtensionsUI.h b/Libraries/LibWebView/WebUI/ExtensionsUI.h
+index 7f238a1d..d8faa17e 100644
+--- a/Libraries/LibWebView/WebUI/ExtensionsUI.h
++++ b/Libraries/LibWebView/WebUI/ExtensionsUI.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <AK/JsonArray.h>
+ #include <LibWebView/WebUI.h>
+ 
+ namespace WebView {
+@@ -20,6 +21,8 @@ public:
+     // Tells every open page to list the installed extensions anew.
+     static void installed_extensions_changed();
+ 
++    static JsonArray installed_extensions();
++
+ private:
+     virtual void register_interfaces() override;
+ 
 diff --git a/Meta/CMake/audio.cmake b/Meta/CMake/audio.cmake
 index 2fa79829..905a898d 100644
 --- a/Meta/CMake/audio.cmake
@@ -1105,8 +1169,75 @@ index 1d11fb28..ec0cb5e9 100644
  #    define ENABLE_WEBGL
  #endif
  
+diff --git a/Services/Hub/Application.cpp b/Services/Hub/Application.cpp
+index 153a9d7c..8eda7af8 100644
+--- a/Services/Hub/Application.cpp
++++ b/Services/Hub/Application.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <AK/Hex.h>
++#include <AK/JsonValue.h>
+ #include <AK/MemoryStream.h>
+ #include <AK/Queue.h>
+ #include <Hub/Application.h>
+@@ -20,6 +21,7 @@
+ #include <LibWebView/ViewImplementation.h>
+ #include <LibWebView/WebContentClient.h>
+ #include <LibWebView/WebContentPage.h>
++#include <LibWebView/WebUI/ExtensionsUI.h>
+ 
+ namespace Hub {
+ 
+@@ -148,11 +150,26 @@ void Application::ui_did_start()
+     if (m_openssl_mismatch_awaiting_ui.has_value())
+         display_openssl_mismatch(m_openssl_mismatch_awaiting_ui.release_value());
+     send_extension_actions_to_ui();
++    send_installed_extensions_to_ui();
+ }
+ 
+ void Application::extensions_did_change()
+ {
+     send_extension_actions_to_ui();
++    send_installed_extensions_to_ui();
++}
++
++void Application::installed_extensions_did_change()
++{
++    send_installed_extensions_to_ui();
++}
++
++void Application::send_installed_extensions_to_ui()
++{
++    auto* ui = ConnectionFromUI::the();
++    if (!ui || !m_ui_did_start)
++        return;
++    ui->async_installed_extensions_changed(JsonValue { WebView::ExtensionsUI::installed_extensions() }.serialized());
+ }
+ 
+ void Application::show_extension_install_prompt(WebView::ExtensionInstallPrompt const& prompt)
+diff --git a/Services/Hub/Application.h b/Services/Hub/Application.h
+index bdd3bdef..ffa5c0a8 100644
+--- a/Services/Hub/Application.h
++++ b/Services/Hub/Application.h
+@@ -87,6 +87,7 @@ private:
+     explicit Application(ApplicationHost*);
+ 
+     void send_extension_actions_to_ui();
++    void send_installed_extensions_to_ui();
+     Optional<Gfx::ShareableBitmap> extension_action_icon(WebView::Extension const&, WebView::ExtensionActionState const&, HashMap<u64, Gfx::ShareableBitmap>& icons_in_use);
+ 
+     // ^WebView::Application
+@@ -133,6 +134,7 @@ private:
+     virtual OwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::WebContentPage& requesting_page, WebView::CanonicalTraversable& canonical_traversable, Gfx::IntSize video_size) override;
+     virtual OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id) override;
+     virtual void extensions_did_change() override;
++    virtual void installed_extensions_did_change() override;
+     virtual void show_extension_install_prompt(WebView::ExtensionInstallPrompt const&) override;
+     virtual void show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const&) override;
+     virtual void close_extension_permission_prompt(u64 request_id) override;
 diff --git a/Services/Hub/ConnectionFromUI.cpp b/Services/Hub/ConnectionFromUI.cpp
-index 00616eaf..5488899f 100644
+index 00616eaf..922ca91c 100644
 --- a/Services/Hub/ConnectionFromUI.cpp
 +++ b/Services/Hub/ConnectionFromUI.cpp
 @@ -25,6 +25,7 @@
@@ -1117,7 +1248,29 @@ index 00616eaf..5488899f 100644
  #include <LibWebView/ProcessSnapshot.h>
  #include <LibWebView/ReportSubmission.h>
  #include <LibWebView/Settings.h>
-@@ -1154,6 +1155,26 @@ void ConnectionFromUI::update_settings(u64 change_id, ByteString changes_json)
+@@ -404,6 +405,21 @@ void ConnectionFromUI::install_extension_from_file(ByteString path)
+     Application::the().begin_extension_install(path);
+ }
+ 
++void ConnectionFromUI::set_extension_enabled(String extension_id, bool enabled)
++{
++    Application::the().set_installed_extension_enabled(extension_id, enabled);
++}
++
++void ConnectionFromUI::review_extension(String extension_id)
++{
++    Application::the().begin_extension_install(extension_id, WebView::Application::ExtensionInstallSource::Installed);
++}
++
++void ConnectionFromUI::remove_extension(String extension_id)
++{
++    Application::the().remove_installed_extension(extension_id);
++}
++
+ void ConnectionFromUI::answer_extension_install(u64 request_id, bool accepted)
+ {
+     Application::the().answer_extension_install(request_id, accepted);
+@@ -1154,6 +1170,26 @@ void ConnectionFromUI::update_settings(u64 change_id, ByteString changes_json)
      Application::settings().replace_with_json(settings, WebView::Settings::PersistChange::Yes);
  }
  
@@ -1145,10 +1298,20 @@ index 00616eaf..5488899f 100644
  {
      Application::the().destroy_view(view_id);
 diff --git a/Services/Hub/ConnectionFromUI.h b/Services/Hub/ConnectionFromUI.h
-index cffaffed..a0389313 100644
+index cffaffed..9850cee0 100644
 --- a/Services/Hub/ConnectionFromUI.h
 +++ b/Services/Hub/ConnectionFromUI.h
-@@ -187,6 +187,7 @@ private:
+@@ -138,6 +138,9 @@ private:
+     virtual void extension_popup_did_show(u64 view_id) override;
+     virtual void extension_popup_dismissed(u64 view_id) override;
+     virtual void install_extension_from_file(ByteString path) override;
++    virtual void set_extension_enabled(String extension_id, bool enabled) override;
++    virtual void review_extension(String extension_id) override;
++    virtual void remove_extension(String extension_id) override;
+     virtual void answer_extension_install(u64 request_id, bool accepted) override;
+     virtual void answer_extension_permission_prompt(u64 request_id, bool accepted) override;
+     virtual void notification_shown(u64 id) override;
+@@ -187,6 +190,7 @@ private:
      virtual void answer_clipboard_item(u64 request_id, Web::Clipboard::SystemClipboardItem item) override;
      virtual void answer_download_path(u64 request_id, Optional<ByteString> path) override;
      virtual void update_settings(u64 change_id, ByteString changes_json) override;
@@ -1156,11 +1319,34 @@ index cffaffed..a0389313 100644
      virtual void set_private_force_dark_for_host(String host, Optional<bool> enabled) override;
      virtual void view_answer(u64 view_id, u64 answer_id, bool answer) override;
      virtual void view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome) override;
+diff --git a/Services/Hub/HubClient.ipc b/Services/Hub/HubClient.ipc
+index 5ff66a2b..ed64aaf7 100644
+--- a/Services/Hub/HubClient.ipc
++++ b/Services/Hub/HubClient.ipc
+@@ -402,6 +402,8 @@ endpoint HubClient
+     extension_permission_prompt(Hub::ExtensionPermissionPrompt prompt) =|
+     extension_permission_prompt_close(u64 request_id) =|
+     extension_notice(String title, String text) =|
++    // The extensions that the user installed, as about:extensions lists them.
++    installed_extensions_changed(String extensions_json) =|
+     choose_extension_to_install() =|
+     notification_show(u64 id, u64 page_id, Optional<u64> replaces, Web::NotificationsAPI::NotificationData data, String attribution, Optional<Gfx::ShareableBitmap> icon) =|
+     notification_close(u64 id) =|
 diff --git a/Services/Hub/HubServer.ipc b/Services/Hub/HubServer.ipc
-index 159f1ad1..10abcf9f 100644
+index 159f1ad1..fe321473 100644
 --- a/Services/Hub/HubServer.ipc
 +++ b/Services/Hub/HubServer.ipc
-@@ -299,6 +299,8 @@ endpoint HubServer
+@@ -246,6 +246,9 @@ endpoint HubServer
+     extension_popup_did_show(u64 view_id) =|
+     extension_popup_dismissed(u64 view_id) =|
+     install_extension_from_file(ByteString path) =|
++    set_extension_enabled(String extension_id, bool enabled) =|
++    review_extension(String extension_id) =|
++    remove_extension(String extension_id) =|
+     answer_extension_install(u64 request_id, bool accepted) =|
+     answer_extension_permission_prompt(u64 request_id, bool accepted) =|
+     notification_shown(u64 id) =|
+@@ -299,6 +302,8 @@ endpoint HubServer
      answer_clipboard_item(u64 request_id, Web::Clipboard::SystemClipboardItem item) =|
      answer_download_path(u64 request_id, Optional<ByteString> path) =|
      update_settings(u64 change_id, ByteString changes_json) =|

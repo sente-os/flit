@@ -140,13 +140,7 @@ let make ~now ~visits ~icon ~on_open ~on_forget () =
   Own_page.make ~title:"History"
     ~tools:
       [
-        <Frame width=(Exactly 18.) valign=Middle>
-          <Search_field
-            hint="Search history"
-            text=(R.get typed)
-            on_change=(fun text -> R.set set_typed text)
-          />
-        </Frame>;
+        <Search text=(R.get typed) on_change=(R.set set_typed) />;
         Own_page.control
           <Button enabled=(not (List.is_empty (R.get visits))) on_click=forget>
             "Clear history…"

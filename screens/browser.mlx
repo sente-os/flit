@@ -18,7 +18,12 @@ let held value =
 let as_an_arrow = 2.6
 
 (* What a tab shows: a site, or a page of the browser's own. *)
-type shows = Site | The_history | The_downloads | The_settings
+type shows =
+  | Site
+  | The_history
+  | The_downloads
+  | The_extensions
+  | The_settings
 
 type tab = {
   id : Protocol.tab;
@@ -52,6 +57,18 @@ type pane = {
 }
 
 let pane () = { shown = held None; waiting = Queue.create (); size = None }
+
+(* What an extension shows under its button: a page, shown once it is ready. *)
+type popup = {
+  page : tab;
+  extension : string;
+  extent : Protocol.extent held;
+  ready : bool held;
+}
+
+(* How long a popup is on the screen before it hears anything, so that what was
+   pressed or typed before it came is not taken as meant for it. *)
+let before_input = Mtime.Span.(400 * ms)
 
 (* Who has the whole screen: a page, as a video's, or the person's pages. *)
 type fills = Nobody | The_page of Protocol.tab | The_person
@@ -92,6 +109,7 @@ let name tab =
   match (R.get tab.shows.now, R.get tab.title.now, R.get tab.address.now) with
   | The_history, _, _ -> "History"
   | The_downloads, _, _ -> "Downloads"
+  | The_extensions, _, _ -> "Extensions"
   | The_settings, _, _ -> "Settings"
   | Site, "", "" -> "New tab"
   | Site, "", address -> address
@@ -102,18 +120,21 @@ let icon_on tab : Drawing.icon option =
   | Site -> Option.map (fun file -> Drawing.Picture file) (R.get tab.icon.now)
   | The_history -> Some (File "/boot/system/preferences/Time")
   | The_downloads -> Some (Type "application/x-vnd.be-directory")
+  | The_extensions -> Some (Type "application/x-vnd.haiku-package")
   | The_settings -> Some (File Sys.executable_name)
 
 let is_loading tab =
   match R.get tab.shows.now with
   | Site -> R.get tab.loading.now && not (R.get tab.down.now)
-  | The_history | The_downloads | The_settings -> false
+  | The_history | The_downloads | The_extensions | The_settings -> false
 
 (* What is known of the last page is not said of what was typed since, whose
    page has not come. *)
 let safety tab : Protocol.safety =
   match (R.get tab.shows.now, R.get tab.typed.now) with
-  | (The_history | The_downloads | The_settings), _ | Site, Some _ -> Unknown
+  | (The_history | The_downloads | The_extensions | The_settings), _
+  | Site, Some _ ->
+      Unknown
   | Site, None ->
       let { Protocol.safety; origin } = R.get tab.connection.now in
       if String.starts_with ~prefix:(origin ^ "/") (R.get tab.address.now) then
@@ -155,7 +176,7 @@ type wish =
   | Copy_picture
 
 let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
-    ~cache () =
+    ~cache ~fetch () =
   let next = ref 0 in
   let fresh () =
     incr next;
@@ -163,6 +184,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
   in
   let window = pane () and whole = pane () in
   let fills = held Nobody in
+  let extensions = held [] and installed = held [] in
+  let popup = held None and in_popup = pane () in
   let downloads = held [] in
   let scale = ref 1. and buttons = ref Protocol.no_buttons in
   let sized = ref false in
@@ -188,6 +211,15 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
   History.take_in history_folder ~file:(Filename.concat settings "history");
   let bookmarks_folder = within settings "Bookmarks" in
   let icons_folder = within (within cache "Flit") "icons" in
+  let catalogue_folder = within (within cache "Flit") "extensions" in
+  (* What was installed the last time: the engine keeps a copy of its own. *)
+  Array.iter
+    (fun file ->
+      if Filename.check_suffix file ".xpi" then
+        try Sys.remove (Filename.concat catalogue_folder file)
+        with Sys_error why ->
+          Logs.warn (fun m -> m "an extension's file was not removed: %s" why))
+    (try Sys.readdir catalogue_folder with Sys_error _ -> [||]);
   let visits = held (History.read history_folder) in
   let bookmarks = held (Bookmarks.all bookmarks_folder) in
   let icon_of site =
@@ -253,6 +285,34 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
     Queue.push given pane.waiting;
     pane.shown.set (Some given)
   in
+  (* What extensions are told of the window. *)
+  let report () =
+    let all = List.map (fun (tab : tab) -> tab.id) (R.get tabs.now) in
+    let shown = List.find_index is_current (R.get tabs.now) in
+    if !sized then Option.iter (fun shown -> tell (Tabs (all, shown))) shown
+  in
+  let close_popup () =
+    Option.iter
+      (fun { page; _ } ->
+        popup.set None;
+        in_popup.shown.set None;
+        Queue.clear in_popup.waiting;
+        tell (Popup_closed page.id))
+      (R.untrack (fun () -> R.get popup.now))
+  in
+  let popup_of id =
+    match R.get popup.now with
+    | Some popup when popup.page.id = id -> Some popup
+    | Some _ | None -> None
+  in
+  let size_popup { page; extent; _ } =
+    let { Protocol.across; down } = R.get extent.now and scale = !scale in
+    let pixels points =
+      Float.to_int (Float.round (Float.of_int points *. scale))
+    in
+    tell
+      (Size (page.id, { width = pixels across; height = pixels down; scale }))
+  in
   let present tab =
     Option.iter (fun size -> tell (Size (tab.id, size))) (showing ()).size;
     tell (Show tab.id)
@@ -291,7 +351,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
   let make_known tab =
     if not tab.known then (
       tab.known <- true;
-      tell (New (tab.id, Ordinary)))
+      tell (New (tab.id, Ordinary));
+      report ())
   in
   (* A tab of last time's is loaded once it is looked at. *)
   let wake tab =
@@ -301,6 +362,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
       tell (Open (tab.id, R.get tab.address.now)))
   in
   let select tab =
+    close_popup ();
     end_search ();
     end_suggesting ();
     (match R.get fills.now with
@@ -318,7 +380,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
   in
   (* What a page asks waits until its tab is the one shown. *)
   let ask tab question =
-    if is_current tab then App.fork question else Queue.push question tab.asks
+    if is_current tab || Option.is_some (popup_of tab.id) then App.fork question
+    else Queue.push question tab.asks
   in
   let open_ tab address =
     end_suggesting ();
@@ -344,7 +407,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
     match (List.find_opt has (R.get tabs.now), R.get shown.shows.now) with
     | Some tab, _ -> select tab
     | None, Site when has_nothing shown -> open_ shown address
-    | None, (Site | The_history | The_downloads | The_settings) ->
+    | None, (Site | The_history | The_downloads | The_extensions | The_settings)
+      ->
         add ~address ()
   in
   let show_own page =
@@ -352,9 +416,12 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
       match (R.get tab.shows.now, page) with
       | The_history, The_history
       | The_downloads, The_downloads
+      | The_extensions, The_extensions
       | The_settings, The_settings ->
           true
-      | (Site | The_history | The_downloads | The_settings), _ -> false
+      | (Site | The_history | The_downloads | The_extensions | The_settings), _
+        ->
+          false
     in
     match List.find_opt is_it (R.get tabs.now) with
     | Some tab -> select tab
@@ -559,9 +626,24 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
     tell (Permit (tab.id, question, answer))
   in
 
+  let install () =
+    App.fork (fun () ->
+        List.iter
+          (fun path -> tell (Install path))
+          (List.take 1
+             (Dialog.open_files ~title:"Install extension" ~button:"Install" ())))
+  in
+  let give_popup given =
+    Queue.push given in_popup.waiting;
+    in_popup.shown.set (Some given)
+  in
   let heard : Protocol.event -> unit =
    fun event ->
-    let on id f = Option.iter f (find id) in
+    let on id f =
+      match popup_of id with
+      | Some { page; _ } -> f page
+      | None -> Option.iter f (find id)
+    in
     match event with
     | Ready -> ()
     | Title (id, title) -> on id (fun tab -> tab.title.set title)
@@ -577,7 +659,9 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
         let tab = new_tab ~known:true id in
         tabs.set (R.get tabs.now @ [ tab ]);
         if shown then select tab
-    | Closed id -> on id close
+    | Closed id ->
+        if Option.is_some (popup_of id) then close_popup ()
+        else Option.iter close (find id)
     | Fill (id, true) ->
         on id (fun tab ->
             if is_current tab then fill (The_page id)
@@ -688,13 +772,68 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
           visits.set
             (History.visit history_folder (R.get visits.now) ~at:(now ())
                ~address ~title)
+    | Move (id, place) -> move id place
+    | Select id -> on id select
+    | Arrange question ->
+        report ();
+        tell (Arranged question)
+    | Offered (question, update, text) ->
+        App.fork (fun () ->
+            let agree = if update then "Update" else "Install" in
+            let buttons = [ ("Cancel", false); (agree, true) ] in
+            tell (Accept (question, Dialog.alert ~text ~buttons ())))
+    | Asks_more (question, text) ->
+        App.fork (fun () ->
+            let buttons = [ ("Don't allow", false); ("Allow", true) ] in
+            tell (Grant (question, Dialog.alert ~text ~buttons ())))
+    | Pick_extension -> install ()
+    | Buttons buttons -> extensions.set buttons
+    | Installed all -> installed.set all
+    | Popup (id, owner, extent, extension) ->
+        close_popup ();
+        if (R.get current.now).id <> owner then tell (Popup_closed id)
+        else
+          let shown =
+            {
+              page = new_tab ~known:true id;
+              extension;
+              extent = held extent;
+              ready = held false;
+            }
+          in
+          popup.set (Some shown);
+          size_popup shown
+    | Popup_size (id, extent) ->
+        Option.iter
+          (fun popup ->
+            popup.extent.set extent;
+            size_popup popup)
+          (popup_of id)
+    | Popup_ready id ->
+        Option.iter
+          (fun { page; ready; _ } ->
+            Option.iter
+              (fun frame -> give_popup { owner = None; frame })
+              (R.get page.frame.now);
+            ready.set true;
+            App.fork (fun () ->
+                Eio.Time.Mono.sleep_span mono_clock before_input;
+                if Option.is_some (popup_of id) then tell (Popup_shown id)))
+          (popup_of id)
+    | Popup_gone id -> if Option.is_some (popup_of id) then close_popup ()
+    | Told (title, text) ->
+        App.fork (fun () -> Dialog.tell (title ^ "\n\n" ^ text))
     | Trouble text -> App.fork (fun () -> Dialog.tell ~kind:Warning text)
     | Frame (id, frame) -> (
-        match find id with
-        | Some tab ->
+        match (popup_of id, find id) with
+        | Some { page; ready; _ }, _ ->
+            page.frame.set (Some frame);
+            if R.get ready.now then give_popup { owner = Some id; frame }
+            else tell (Shown id)
+        | None, Some tab ->
             tab.frame.set (Some frame);
             if is_current tab then give (Some id) frame else tell (Shown id)
-        | None -> ())
+        | None, None -> ())
   in
 
   let toggle_whole () =
@@ -754,6 +893,99 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
     />
   in
   let page = live window in
+  (* Each extension's button as it is with the tab shown. *)
+  let extension_buttons () =
+    let all = R.get extensions.now and shown = (R.get current.now).id in
+    let off = (R.get chosen.now).off_toolbar in
+    let is_of (button : Protocol.button) (other : Protocol.button) =
+      String.equal button.extension other.extension
+      && Option.equal Int.equal other.tab (Some shown)
+    in
+    List.filter_map
+      (fun (button : Protocol.button) ->
+        if
+          Option.is_some button.tab
+          || List.exists (String.equal button.extension) off
+        then None
+        else
+          let button =
+            Option.value (List.find_opt (is_of button) all) ~default:button
+          in
+          if button.enabled || not button.page_only then Some button else None)
+      all
+  in
+  let extension_button button =
+    let extension = R.untrack (fun () -> (R.get button).Protocol.extension) in
+    let its_popup () =
+      match R.get popup.now with
+      | Some popup when String.equal popup.extension extension -> Some popup
+      | Some _ | None -> None
+    in
+    let press () =
+      if Option.is_some (its_popup ()) then close_popup ()
+      else
+        let tab = R.get current.now in
+        end_suggesting ();
+        make_known tab;
+        tell (Press (tab.id, extension))
+    in
+    let shown () =
+      match its_popup () with
+      | Some { ready; _ } -> R.get ready.now
+      | None -> false
+    in
+    let picture =
+      Extension_button.make ~size:as_an_arrow ~button ~lit:(R.Derived shown)
+        ~on_press:press ()
+    in
+    let held = ref Protocol.no_buttons in
+    let on_event : Live.event -> unit = function
+      | Resized _ -> ()
+      | Shown -> (
+          match Queue.take_opt in_popup.waiting with
+          | Some { owner = Some id; frame = _ } -> tell (Shown id)
+          | Some { owner = None; frame = _ } | None -> ())
+      | ( Focused _ | Moved _ | Pressed _ | Released _ | Scrolled _ | Key_down _
+        | Key_up _ | Left ) as event ->
+          Option.iter
+            (fun { page; _ } ->
+              let after, line =
+                Protocol.input page.id ~scale:!scale !held event
+              in
+              held := after;
+              Option.iter send line)
+            (its_popup ())
+    in
+    let view =
+      <Live_view
+        frame=(match (its_popup (), R.get in_popup.shown.now) with
+              | Some _, Some { frame; owner = _ } -> Some frame
+              | Some _, None | None, _ -> None)
+        cursor=(match its_popup () with
+               | Some { page; _ } -> R.get page.cursor.now
+               | None -> Live.Arrow)
+        on_event
+      />
+    in
+    let side which =
+      let points =
+        match its_popup () with
+        | Some { extent; _ } -> which (R.get extent.now)
+        | None -> 1
+      in
+      Frame.Exactly (Float.of_int points /. Drawing.font_size ())
+    in
+    <Dropdown
+      under=picture keyboard=true shown=(shown ()) on_dismiss=close_popup>
+      <Frame
+        width=(side (fun extent -> extent.Protocol.across))
+        height=(side (fun extent -> extent.Protocol.down))>
+        view
+      </Frame>
+    </Dropdown>;
+    R.create_effect (fun () -> if shown () then focus_later view);
+    picture
+  in
   let text () =
     let tab = R.get current.now in
     Option.value (R.get tab.typed.now) ~default:(R.get tab.address.now)
@@ -766,7 +998,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
               match R.get tab.shows.now with
               | _ when is_current tab -> None
               | Site when has_nothing tab -> None
-              | Site | The_history | The_downloads | The_settings ->
+              | Site | The_history | The_downloads | The_extensions
+              | The_settings ->
                   Some
                     {
                       Seek.id = tab.id;
@@ -930,12 +1163,12 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
       tab.typed.set None;
       match R.get tab.shows.now with
       | Site -> if not (has_nothing tab) then View.focus page
-      | The_history | The_downloads | The_settings -> ())
+      | The_history | The_downloads | The_extensions | The_settings -> ())
   in
   let find_in_page () =
     end_suggesting ();
     match R.get (R.get current.now).shows.now with
-    | The_history | The_downloads | The_settings -> ()
+    | The_history | The_downloads | The_extensions | The_settings -> ()
     | Site ->
         if Option.is_none (R.get search.now) then
           search.set (Some { text = held ""; found = held None })
@@ -997,7 +1230,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
       | None -> true
     in
     let field =
-      <Search_field
+      <Search
         hint="Find in page"
         text=(R.get search.text.now)
         on_change=(fun text ->
@@ -1009,15 +1242,14 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
                     else tell (Find (id, text)))
         on_key=(function
                  | Enter -> again true ()
-                 | Escape -> end_search ()
-                 | Left | Right | Up | Down | Page_up | Page_down | Home | End
-                 | Backspace | Delete | Char _ | Command _ ->
+                 | Escape | Left | Right | Up | Down | Page_up | Page_down
+                 | Home | End | Backspace | Delete | Char _ | Command _ ->
                      ())
       />
     in
     focus_later field;
     <Row margin=Small spacing=Small>
-      <Frame width=(Exactly 20.) valign=Middle>field</Frame>
+      field
       <Button enabled=(not (none ())) on_click=(again false)>"Previous"</Button>
       <Button enabled=(not (none ())) on_click=(again true)>"Next"</Button>
       <Label>(found ())</Label>
@@ -1029,7 +1261,8 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
   let recent () =
     List.map
       (fun (page : History.page) ->
-        ( (if String.equal page.title "" then page.address else page.title),
+        ( Menu_name.cut
+            (if String.equal page.title "" then page.address else page.title),
           Page page.address ))
       (List.take 15 (R.get visits.now))
   in
@@ -1089,7 +1322,7 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
                 :: ("Show in folder", All)
                 :: List.map
                      (fun (bookmark : Bookmarks.t) ->
-                       (bookmark.title, Page bookmark.address))
+                       (Menu_name.cut bookmark.title, Page bookmark.address))
                      (R.get bookmarks.now))
         chosen=(fun _ -> false)
         on_choose=(function
@@ -1101,6 +1334,9 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
         shortcut=(Command (Char 'd'))
         on_click=(fun () -> show_own The_downloads)>
         "Downloads"
+      </Menu.Item>;
+      <Menu.Item on_click=(fun () -> show_own The_extensions)>
+        "Extensions"
       </Menu.Item>;
       <Menu.Separator />;
       <Menu.Choice
@@ -1178,15 +1414,23 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
         />
         line_before_field
         field
+        <For
+          layout=Horizontal
+          spacing=No_spacing
+          key=(fun (button : Protocol.button) -> button.extension)
+          each=(extension_buttons ())>
+          extension_button
+        </For>
         <Navigator.Menu />
       </Row>
       <Pages
         shown=(let tab = R.get current.now in
                match R.get tab.shows.now with
-               | Site -> if R.get tab.down.now then 4 else 0
+               | Site -> if R.get tab.down.now then 5 else 0
                | The_history -> 1
                | The_downloads -> 2
-               | The_settings -> 3)>
+               | The_extensions -> 3
+               | The_settings -> 4)>
         page
         (History_page.make ~now ~visits:visits.now ~icon:icon_of
            ~on_open:(fun address -> open_ (R.get current.now) address)
@@ -1194,6 +1438,46 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
         (Downloads_page.make ~downloads:downloads.now
            ~on_steer:(fun number how -> tell (Steer (number, how)))
            ())
+        (Extensions_page.make ~fetch ~mono_clock ~folder:catalogue_folder
+           ~shown:
+             (R.Derived
+                (fun () ->
+                  match R.get (R.get current.now).shows.now with
+                  | The_extensions -> true
+                  | Site | The_history | The_downloads | The_settings -> false))
+           ~installed:installed.now
+           ~picture:(fun id ->
+             List.find_map
+               (fun (button : Protocol.button) ->
+                 if String.equal button.extension id then button.picture
+                 else None)
+               (R.get extensions.now))
+           ~in_toolbar:(fun id ->
+             if
+               List.exists
+                 (fun (button : Protocol.button) ->
+                   String.equal button.extension id)
+                 (R.get extensions.now)
+             then
+               Some
+                 (not
+                    (List.exists (String.equal id)
+                       (R.get chosen.now).off_toolbar))
+             else None)
+           ~on_toolbar:(fun id shown ->
+             change (Settings.with_toolbar id shown (R.get chosen.now)))
+           ~tell:(fun command ->
+             (* Installed again, it has its button. *)
+             (match command with
+             | Remove id ->
+                 change (Settings.with_toolbar id true (R.get chosen.now))
+             | _ -> ());
+             tell command)
+           ~on_options:(fun id ->
+             let tab = R.get current.now in
+             make_known tab;
+             tell (Options (tab.id, id)))
+           ~on_visit:visit ~on_file:install ())
         (Settings.make ~app ~now:chosen.now ~change ~on_clear:clear ())
         <Empty
           document=true
@@ -1256,12 +1540,13 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
       let history =
         match R.get (R.get current.now).shows.now with
         | The_history -> true
-        | Site | The_downloads | The_settings -> false
+        | Site | The_downloads | The_extensions | The_settings -> false
       in
       if listed || history then
         R.untrack (fun () ->
             visits.set (History.still_there (R.get visits.now));
             bookmarks.set (Bookmarks.all bookmarks_folder)));
+  R.create_effect report;
   (* Kept as they change, as Flit may be ended by anything. *)
   R.create_effect (fun () ->
       match (R.get chosen.now).start with
@@ -1279,7 +1564,9 @@ let make ~app ~engine:{ send; run } ~notify ~now ~mono_clock ~icons ~settings
                          title = R.get tab.title.now;
                          shown = tab.id = current;
                        }
-                 | (Site | The_history | The_downloads | The_settings), _ ->
+                 | ( ( Site | The_history | The_downloads | The_extensions
+                     | The_settings ),
+                     _ ) ->
                      None)
                (R.get tabs.now)));
   Window.while_

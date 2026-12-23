@@ -11,12 +11,12 @@ send)
 	mkdir -p out/try/lib out/try/libexec
 	# GNU's way of stripping keeps .comment, which Haiku's loader reads.
 	podman run --rm -v flit-engine:/w:ro -v "$PWD/out/try:/o" flit-engine bash -euc '
-		for program in /w/build/libexec/ladybird-*; do
+		for program in /w/build-arm64/libexec/ladybird-*; do
 			llvm-strip --strip-all-gnu -o "/o/libexec/${program##*/}" "$program"
 		done
-		cd /w/installed/arm64-haiku/lib
+		cd /w/installed-arm64/arm64-haiku/lib
 		for library in $(ls | grep -E "^lib.*\.so\.[0-9]+$"); do cp -L "$library" /o/lib/; done
-		cp -RL /w/build/share /o/'
+		cp -RL /w/build-arm64/share /o/'
 	cp package/engine/fonts.conf out/try/
 	COPYFILE_DISABLE=1 tar --no-xattrs -C out/try -cf - . |
 		guest 'mkdir -p /boot/home/flit-try && cd /boot/home/flit-try && tar -xmf - 2>&1 | { grep -v "in the future" || true; }'

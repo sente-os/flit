@@ -3,12 +3,14 @@
  (libraries
   guitype
   guitype.haiku
+  guitype-web
   flit_screens
   engine
   store
   eio
   eio_main
   logs
+  mtime
   ptime.clock.os
   unix))
 

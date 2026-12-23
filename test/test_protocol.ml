@@ -136,6 +136,95 @@ let questions () =
   heard "connection 2 unknown " (function
     | Connection (2, { safety = Unknown; origin = "" }) -> true
     | _ -> false);
+  is "tabs 1 1 -1 3" (Tabs ([ 1; -1; 3 ], 1));
+  is "arranged 4" (Arranged 4);
+  is "install /boot/home/a b.xpi" (Install "/boot/home/a b.xpi");
+  is "accept 5 1" (Accept (5, true));
+  is "grant 6 0" (Grant (6, false));
+  heard "move -1 2" (function Move (-1, 2) -> true | _ -> false);
+  heard "select 3" (function Select 3 -> true | _ -> false);
+  heard "arrange 4" (function Arrange 4 -> true | _ -> false);
+  heard "offered 5 0 Add it?\\n• Read pages" (function
+    | Offered (5, false, "Add it?\n• Read pages") -> true
+    | _ -> false);
+  heard "asks-more 6 More?" (function
+    | Asks_more (6, "More?") -> true
+    | _ -> false);
+  is "press 2 {a-b}" (Press (2, "{a-b}"));
+  is "popup-shown -2" (Popup_shown (-2));
+  is "popup-closed -2" (Popup_closed (-2));
+  heard "buttons " (function Buttons [] -> true | _ -> false);
+  heard
+    "buttons {a}\t0\te\tA name\t/a.png\t\t\t\t{a}\t-3\tp\tA \
+     name\t\t12\tff8000\t" (function
+    | Buttons
+        [
+          {
+            extension = "{a}";
+            tab = None;
+            name = "A name";
+            picture = Some "/a.png";
+            badge = None;
+            enabled = true;
+            page_only = false;
+          };
+          {
+            tab = Some -3;
+            picture = None;
+            badge = Some { text = "12"; ground = Some ground; ink = None };
+            enabled = false;
+            page_only = true;
+            _;
+          };
+        ] ->
+        ground = Guitype.Color.rgb ~red:255 ~green:128 ~blue:0
+    | _ -> false);
+  heard "popup -2 1 480 600 {a-b}" (function
+    | Popup (-2, 1, { across = 480; down = 600 }, "{a-b}") -> true
+    | _ -> false);
+  heard "popup-size -2 300 200" (function
+    | Popup_size (-2, { across = 300; down = 200 }) -> true
+    | _ -> false);
+  heard "popup-ready -2" (function Popup_ready -2 -> true | _ -> false);
+  heard "popup-gone -2" (function Popup_gone -2 -> true | _ -> false);
+  is "enable {a-b}" (Enable ("{a-b}", true));
+  is "disable {a-b}" (Enable ("{a-b}", false));
+  is "review {a-b}" (Review "{a-b}");
+  is "remove {a-b}" (Remove "{a-b}");
+  is "options 2 {a-b}" (Options (2, "{a-b}"));
+  heard "installed " (function Installed [] -> true | _ -> false);
+  heard
+    "installed {a}\tA name\t1.2\teo\t\tRead pages\t{b}\tB\t3\tru\tIt broke.\t"
+    (function
+    | Installed
+        [
+          {
+            id = "{a}";
+            name = "A name";
+            version = "1.2";
+            enabled = true;
+            to_review = false;
+            waits = false;
+            has_options = true;
+            trouble = None;
+            may = "Read pages";
+          };
+          {
+            id = "{b}";
+            enabled = false;
+            to_review = true;
+            waits = true;
+            has_options = false;
+            trouble = Some "It broke.";
+            _;
+          };
+        ] ->
+        true
+    | _ -> false);
+  heard "pick-extension" (function Pick_extension -> true | _ -> false);
+  heard "told Not added\tIt is not signed." (function
+    | Told ("Not added", "It is not signed.") -> true
+    | _ -> false);
   heard "fill 2 1" (function Fill (2, true) -> true | _ -> false);
   heard "sound 2 muted" (function Sound (2, Muted) -> true | _ -> false);
   heard "permission 2 5 camera https://a.org" (function

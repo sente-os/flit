@@ -94,8 +94,50 @@ type command =
   | Find_next of tab
   | Find_previous of tab
   | Find_end of tab
+  | Tabs of tab list * int
+  | Arranged of question
+  | Install of string
+  | Enable of string * bool
+  | Review of string
+  | Remove of string
+  | Options of tab * string
+  | Accept of question * bool
+  | Grant of question * bool
+  | Press of tab * string
+  | Popup_shown of tab
+  | Popup_closed of tab
 
 type history = { back : bool; forward : bool }
+
+type installed = {
+  id : string;
+  name : string;
+  version : string;
+  enabled : bool;
+  to_review : bool;
+  waits : bool;
+  has_options : bool;
+  trouble : string option;
+  may : string;
+}
+
+type badge = {
+  text : string;
+  ground : Guitype.Color.t option;
+  ink : Guitype.Color.t option;
+}
+
+type button = {
+  extension : string;
+  tab : tab option;
+  name : string;
+  picture : string option;
+  badge : badge option;
+  enabled : bool;
+  page_only : bool;
+}
+
+type extent = { across : int; down : int }
 
 type event =
   | Ready
@@ -131,6 +173,19 @@ type event =
   | Visited of tab * string * string
   | Icon of tab * string option
   | Trouble of string
+  | Move of tab * int
+  | Select of tab
+  | Arrange of question
+  | Offered of question * bool * string
+  | Asks_more of question * string
+  | Pick_extension
+  | Buttons of button list
+  | Installed of installed list
+  | Popup of tab * tab * extent * string
+  | Popup_size of tab * extent
+  | Popup_ready of tab
+  | Popup_gone of tab
+  | Told of string * string
 
 let on_one_line = String.map (function '\n' | '\r' -> ' ' | c -> c)
 
@@ -266,6 +321,22 @@ let line = function
   | Find_next tab -> Printf.sprintf "find-next %d" tab
   | Find_previous tab -> Printf.sprintf "find-previous %d" tab
   | Find_end tab -> Printf.sprintf "find-end %d" tab
+  | Tabs (tabs, shown) ->
+      String.concat " " ("tabs" :: List.map string_of_int (shown :: tabs))
+  | Arranged question -> Printf.sprintf "arranged %d" question
+  | Install path -> "install " ^ on_one_line path
+  | Enable (extension, true) -> "enable " ^ extension
+  | Enable (extension, false) -> "disable " ^ extension
+  | Review extension -> "review " ^ extension
+  | Remove extension -> "remove " ^ extension
+  | Options (tab, extension) -> Printf.sprintf "options %d %s" tab extension
+  | Accept (question, yes) ->
+      Printf.sprintf "accept %d %d" question (Bool.to_int yes)
+  | Grant (question, yes) ->
+      Printf.sprintf "grant %d %d" question (Bool.to_int yes)
+  | Press (tab, extension) -> Printf.sprintf "press %d %s" tab extension
+  | Popup_shown tab -> Printf.sprintf "popup-shown %d" tab
+  | Popup_closed tab -> Printf.sprintf "popup-closed %d" tab
 
 let cut line =
   match String.index_opt line ' ' with
@@ -386,10 +457,63 @@ let connection tab rest =
     | "unknown" -> Some Unknown
     | _ -> None)
 
+let colour text =
+  Option.map
+    (fun rgb -> Guitype.Color.of_hex (rgb land 0xffffff))
+    (int_of_string_opt ("0x" ^ text))
+
+let rec buttons = function
+  | extension :: tab :: how :: name :: picture :: badge :: ground :: ink :: rest
+    ->
+      let badge =
+        Option.map
+          (fun text -> { text; ground = colour ground; ink = colour ink })
+          (given badge)
+      in
+      {
+        extension = unescape extension;
+        tab =
+          Option.bind (int_of_string_opt tab) (function
+            | 0 -> None
+            | tab -> Some tab);
+        name = unescape name;
+        picture = given picture;
+        badge;
+        enabled = String.contains how 'e';
+        page_only = String.contains how 'p';
+      }
+      :: buttons rest
+  | _ -> []
+
+let rec installed = function
+  | id :: name :: version :: how :: trouble :: may :: rest ->
+      {
+        id = unescape id;
+        name = unescape name;
+        version = unescape version;
+        enabled = String.contains how 'e';
+        to_review = String.contains how 'r';
+        waits = String.contains how 'u';
+        has_options = String.contains how 'o';
+        trouble = given trouble;
+        may = unescape may;
+      }
+      :: installed rest
+  | _ -> []
+
 let event line =
   let what, rest = cut line in
   if String.equal what "ready" then Some Ready
   else if String.equal what "trouble" then Some (Trouble (unescape rest))
+  else if String.equal what "pick-extension" then Some Pick_extension
+  else if String.equal what "buttons" then
+    Some (Buttons (buttons (String.split_on_char '\t' rest)))
+  else if String.equal what "installed" then
+    Some (Installed (installed (String.split_on_char '\t' rest)))
+  else if String.equal what "told" then
+    match String.split_on_char '\t' rest with
+    | [ title; text ] -> Some (Told (unescape title, unescape text))
+    | _ -> None
   else
     let tab, rest = cut rest in
     Option.bind (int_of_string_opt tab) (fun tab ->
@@ -459,6 +583,22 @@ let event line =
                 Some (Visited (tab, unescape address, unescape title))
             | _ -> None)
         | "icon", _ -> Some (Icon (tab, given rest))
+        | "move", [ Some place ] -> Some (Move (tab, place))
+        | "select", _ -> Some (Select tab)
+        | "arrange", _ -> Some (Arrange tab)
+        | "offered", _ ->
+            let update, text = cut rest in
+            Some (Offered (tab, String.equal update "1", unescape text))
+        | "popup", Some owner :: Some across :: Some down :: _ ->
+            let _, rest = cut rest in
+            let _, rest = cut rest in
+            let _, extension = cut rest in
+            Some (Popup (tab, owner, { across; down }, extension))
+        | "popup-size", [ Some across; Some down ] ->
+            Some (Popup_size (tab, { across; down }))
+        | "popup-ready", _ -> Some (Popup_ready tab)
+        | "popup-gone", _ -> Some (Popup_gone tab)
+        | "asks-more", _ -> Some (Asks_more (tab, unescape rest))
         | "cursor", _ -> Some (Cursor (tab, cursor rest))
         | "loading", [ Some loading ] -> Some (Loading (tab, loading = 1))
         | "history", [ Some back; Some forward ] ->

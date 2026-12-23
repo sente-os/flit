@@ -1,5 +1,5 @@
 #!/bin/bash
-NAME=flit VERSION=0.1.3 REVISION=1
+NAME=flit VERSION=0.2.0 REVISION=1
 SUMMARY="A web browser"
 DESCRIPTION="Browse the web with tabs, bookmarks, history and downloads, and \
 search them all at once. Plays video and sound, and can block adverts and \
@@ -21,6 +21,9 @@ else
 	curl -fsSL --retry 5 --retry-all-errors -o "$WORK/engine.tar.xz" "$(bash scripts/engine.sh url "$TARGET")"
 	tar -xJf "$WORK/engine.tar.xz" -C "$STAGE$PREFIX/lib/flit"
 fi
+# Ladybird's own, beside those of the libraries the engine carries.
+mkdir -p "$STAGE$PREFIX/lib/flit/licences"
+cp package/licences/ladybird "$STAGE$PREFIX/lib/flit/licences/"
 
 deskbar_menu Flit
 create_package

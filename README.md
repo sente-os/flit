@@ -2,10 +2,10 @@
 
 **A web browser for [Haiku](https://www.haiku-os.org).**
 
-Flit is based on [Ladybird](https://ladybird.org), the truly independent web
-browser: a new engine, written from scratch and backed by a non-profit. The
-pages you visit and the bookmarks you keep turn up in Spotty, next to your apps
-and files. Adverts and trackers can be blocked, with nothing to add.
+Flit is based on [Ladybird](https://ladybird.org), an independent web browser
+with a new engine, written from scratch and backed by a non-profit. The pages
+you visit and the bookmarks you keep turn up in Spotty, next to your apps and
+files. It can block adverts and trackers, with no extension to install.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/sente-os/flit/ci.yml?branch=main&label=ci)](https://github.com/sente-os/flit/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/sente-os/flit?label=release)](https://github.com/sente-os/flit/releases)
@@ -50,7 +50,8 @@ See [AGENTS.md](AGENTS.md).
 ## Credits
 
 Flit is based on [Ladybird](https://ladybird.org), © the Ladybird
-contributors, under the BSD 2-Clause licence: its source is named in
+contributors, under the BSD 2-Clause licence, which is installed with Flit in
+`lib/flit/licences`: its source is named in
 `package/ports/ladybird/source`, with our changes to it beside. It is no
 release of the Ladybird Browser Initiative's, whose name and logo are its
 trademarks.

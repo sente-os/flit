@@ -1,13 +1,40 @@
 # Changes
 
-## 0.1.3 (2026-12-22)
+## 0.2.0 (2026-12-23)
 
-Its package links to its source.
+Flit takes Firefox's extensions.
+
+### New
+
+- *Extensions*, in the menu, is a page to find Firefox's extensions in Mozilla's
+  catalogue and install them; to turn those installed on and off, update and
+  remove them, and open their settings. Flit first says what one may do, and
+  asks. One can be installed from a file too.
+- An extension has a button right of the address, with its badge, and opens its
+  popup under it. *In toolbar*, behind the three dots in Extensions, takes the
+  button away and puts it back.
 
 ### Changed
 
-- The package names its repository on GitHub as its homepage first, which
-  HaikuDepot links to, and getsente.io second.
+- The search of History and *Find in page* are the system's text field, with a
+  magnifying glass in it, as in the other apps.
+- A tab's loudspeaker and cross, and the magnifying glass of a search, are drawn
+  as in the other apps.
+
+### Fixed
+
+- A long title or address no longer makes the History and Bookmarks menus as
+  wide as the screen: it is cut.
+- Ladybird's licence is installed with Flit, beside those of the libraries it is
+  built with.
+
+## 0.1.3 (2026-12-22)
+
+Its link in HaikuDepot opens its source on GitHub.
+
+### Changed
+
+- Flit's link in HaikuDepot opens its page on GitHub, where its source is.
 
 ## 0.1.2 (2026-12-21)
 
@@ -25,7 +52,7 @@ A link opened from another program brings Flit to the front.
 
 ## 0.1.1 (2026-12-21)
 
-Pages that a site shuts in a sandbox stay in it.
+A web page held in a sandbox can no longer act outside it.
 
 ### Fixed
 
