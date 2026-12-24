@@ -16,10 +16,12 @@ val make :
   icons:string ->
   settings:string ->
   cache:string ->
+  fetch:Extensions_page.fetch ->
   unit ->
   unit
 (** Opens the window of the program whose signature is [app]. [notify] tells the
     person of what ended or what a site says, in place of what was told with the
     same [id], and opens the file or folder if it is pressed. The toolbar's
     pictures are in the folder [icons]; what is kept goes in a folder of Flit's
-    in [settings], and what can be fetched again in one in [cache]. *)
+    in [settings], and what can be fetched again in one in [cache]. [fetch] asks
+    the catalogue of extensions. *)

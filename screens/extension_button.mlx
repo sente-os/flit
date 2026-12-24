@@ -1,0 +1,53 @@
+open Guitype
+module R = Reactive
+module Protocol = Engine.Protocol
+
+(* An extension with no picture of its own has a package's. *)
+let no_picture : Drawing.icon = Type "application/x-vnd.haiku-package"
+
+let badge ({ text; ground; ink } : Protocol.badge) (frame : Drawing.rect) =
+  let color chosen otherwise =
+    Option.fold chosen ~none:otherwise ~some:(fun color -> Drawing.Rgb color)
+  in
+  let tall = Float.round ((frame.bottom -. frame.top) *. 0.55) in
+  let size = tall *. 0.8 in
+  let written = Drawing.text_width ~bold:true ~size text in
+  let wide = Float.max tall (Float.round (written +. (tall *. 0.5))) in
+  let pill : Drawing.rect =
+    {
+      left = frame.right -. wide;
+      top = frame.bottom -. tall;
+      right = frame.right;
+      bottom = frame.bottom;
+    }
+  in
+  [
+    Drawing.fill (color ground Selected)
+      (Drawing.rounded ~radius:(tall /. 2.) pill);
+    Drawing.text ~align:Center ~bold:true (color ink Selected_text) ~size
+      {
+        x = (pill.left +. pill.right) /. 2.;
+        y = (pill.top +. pill.bottom) /. 2.;
+      }
+      text;
+  ]
+
+let make ~size ~button ~lit ~on_press () =
+  let name = R.untrack (fun () -> (R.get button).Protocol.name) in
+  let draw frame =
+    let button = R.get button in
+    let picture =
+      Option.fold button.Protocol.picture ~none:no_picture ~some:(fun file ->
+          Drawing.Picture file)
+    in
+    Drawing.icon picture frame
+    :: Option.fold button.badge ~none:[] ~some:(fun it -> badge it frame)
+  in
+  <Tools
+    tools=[ [ { Tools.value = (); tip = name; draw } ] ]
+    size
+    picture=1.67
+    lit=(let lit = R.get lit in
+         fun () -> lit)
+    on_press
+  />

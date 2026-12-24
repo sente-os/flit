@@ -4,6 +4,7 @@
   guitype
   guitype.haiku
   engine
+  catalogue
   store
   eio
   eio_main

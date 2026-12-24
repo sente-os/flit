@@ -42,6 +42,19 @@
 //   zoom TAB in|out|actual
 //   find TAB TEXT*                 in its page; then find-next TAB,
 //   find-previous TAB, and at last find-end TAB
+//   tabs SHOWN TAB...              those of the window, in order, and the place
+//                                  of the one shown, from 0: for extensions
+//   arranged REQUEST               what came before that arrange is done, and
+//                                  the tabs told of
+//   install PATH                   the extension in that file
+//   enable EXTENSION, disable EXTENSION, remove EXTENSION
+//   review EXTENSION               one that waits to be agreed to: offered comes
+//   options TAB EXTENSION          its own page of settings, in a tab
+//   accept QUESTION 0|1            whether it is to be installed
+//   grant QUESTION 0|1             whether an extension may do more
+//   press TAB EXTENSION            its button, with that tab shown
+//   popup-shown TAB                it is on the screen, and may hear input
+//   popup-closed TAB
 //   save TAB FILE                  the frame shown, as a PNG: for tests
 // Written to standard output:
 //   ready
@@ -82,15 +95,48 @@
 //   visited TAB ADDRESS*<tab>TITLE*
 //     for the history; said again when the page's title changes
 //   icon TAB FILE*                 its site's, a PNG; without it, it has none
+//   move TAB PLACE, select TAB     an extension moves it there, from 0, or
+//                                  shows it
+//   arrange REQUEST                an extension waits for what was asked until
+//                                  now to be done
+//   offered QUESTION 0|1 TEXT*     is this extension to be installed, or updated
+//                                  if 1? The text says what it may do
+//   asks-more QUESTION TEXT*       may an extension do this too?
+//   pick-extension                 a file to install one from is to be chosen
+//   buttons [EXTENSION*<tab>TAB<tab>HOW<tab>NAME*<tab>PICTURE*<tab>BADGE*<tab>
+//            GROUND<tab>INK]...    all the extensions' buttons there are, a tab
+//                                  between them: what each shows with TAB, or
+//                                  with any that has none of its own if 0. HOW
+//                                  has e if it is enabled, p if it is there only
+//                                  then; PICTURE is a PNG; the badge's colours
+//                                  are RRGGBB, or empty
+//   popup TAB OWNER WIDTH HEIGHT EXTENSION
+//                                  its popup, with the tab OWNER shown: a page
+//                                  as a tab's is, WIDTH by HEIGHT points
+//   popup-size TAB WIDTH HEIGHT
+//   popup-ready TAB                it is to be shown
+//   popup-gone TAB
+//   installed [EXTENSION*<tab>NAME*<tab>VERSION*<tab>HOW<tab>TROUBLE*<tab>
+//              MAY*]...            all the extensions there are, a tab between
+//                                  them. HOW has e if it is enabled, r if it is
+//                                  to be reviewed first, u if a new version of
+//                                  it waits for the next start, o if it has
+//                                  options; TROUBLE is why it does not run, if
+//                                  it should; MAY is what it may do
+//   told TITLE*<tab>TEXT*          of an extension
 //   trouble TEXT*
 // In what is marked *, a backslash, a newline and a tab are \\, \n and \t.
 
 #include "clipboard.h"
 #include <Unheard.h>
 
+#include <AK/HashFunctions.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/Hex.h>
+#include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/StringHash.h>
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Notifier.h>
@@ -162,6 +208,7 @@ struct Tab {
     u64 page_id { 0 };
     URL::URL url;
     int zoom { 100 };
+    bool is_popup { false };
     StringView sound { "silent"sv };
     ByteString connection;
     ByteString allowed;
@@ -227,6 +274,47 @@ public:
 
         if (command == "icons"sv) {
             m_icons = rest(1);
+            tell_buttons();
+            return;
+        }
+
+        if (command == "tabs"sv) {
+            report_window(words.span().slice(1));
+            return;
+        }
+
+        if (command == "arranged"sv) {
+            async_window_request_done(static_cast<u64>(number(1)), {}, s_window);
+            return;
+        }
+
+        if (command == "install"sv) {
+            async_install_extension_from_file(rest(1));
+            return;
+        }
+
+        if (command == "enable"sv || command == "disable"sv) {
+            async_set_extension_enabled(String::from_utf8_with_replacement_character(rest(1)), command == "enable"sv);
+            return;
+        }
+
+        if (command == "review"sv) {
+            async_review_extension(String::from_utf8_with_replacement_character(rest(1)));
+            return;
+        }
+
+        if (command == "remove"sv) {
+            async_remove_extension(String::from_utf8_with_replacement_character(rest(1)));
+            return;
+        }
+
+        if (command == "accept"sv) {
+            async_answer_extension_install(static_cast<u64>(number(1)), number(2) != 0);
+            return;
+        }
+
+        if (command == "grant"sv) {
+            async_answer_extension_permission_prompt(static_cast<u64>(number(1)), number(2) != 0);
             return;
         }
 
@@ -248,6 +336,17 @@ public:
             auto url = WebView::sanitize_url(rest(2), search_engine());
             if (url.has_value())
                 async_view_load(view, *url, Web::Bindings::NavigationHistoryBehavior::Auto);
+        } else if (command == "press"sv) {
+            async_extension_action_clicked(view, String::from_utf8_with_replacement_character(rest(2)));
+        } else if (command == "options"sv) {
+            async_open_extension_options_page(view, String::from_utf8_with_replacement_character(rest(2)));
+        } else if (command == "popup-shown"sv) {
+            async_extension_popup_did_show(view);
+        } else if (command == "popup-closed"sv) {
+            async_extension_popup_dismissed(view);
+            m_tabs.remove(id);
+        } else if (command == "size"sv && tab.is_popup) {
+            async_view_set_viewport(view, Gfx::IntSize { static_cast<int>(number(2)), static_cast<int>(number(3)) }.to_type<Web::DevicePixels>(), max(number(4), 0.5));
         } else if (command == "size"sv) {
             m_size = { static_cast<int>(number(2)), static_cast<int>(number(3)) };
             m_scale = max(number(4), 0.5);
@@ -415,6 +514,202 @@ private:
             return false;
         return true;
     }
+
+    // A tab the engine was not told of yet, or a page of Flit's own, has no view.
+    void report_window(ReadonlySpan<StringView> words)
+    {
+        if (words.is_empty())
+            return;
+        WebView::WindowReport report;
+        report.window_key = s_window;
+        report.is_focused = true;
+        report.bounds = { 0, 0, round_to<int>(m_size.width() / m_scale), round_to<int>(m_size.height() / m_scale) };
+        report.current_index = words[0].to_number<u32>();
+        for (auto word : words.slice(1)) {
+            auto tab = m_tabs.get(word.to_number<i64>().value_or(0));
+            report.view_ids.append(tab.has_value() ? Optional<u64> { (*tab)->view_id } : Optional<u64> {});
+        }
+        async_window_did_report(move(report));
+    }
+
+    // Flit has one window: what an extension opens as a window is a tab of it,
+    // and it is never closed, moved or resized for one.
+    virtual void window_request(WebView::WindowRequest request) override
+    {
+        auto refuse = [&](StringView why) { async_window_request_done(request.id, MUST(String::from_utf8(why)), {}); };
+        using enum WebView::WindowRequest::Kind;
+        switch (request.kind) {
+        case MoveTabs:
+            for (auto const& step : request.moves)
+                with_tab(step.view_id, [&](i64 id, Tab&) { say("move {} {}", id, step.index); });
+            break;
+        case ActivateTab:
+            with_tab(request.view_id.value_or(0), [&](i64 id, Tab&) { say("select {}", id); });
+            break;
+        case SetTabPinned:
+            return refuse("This browser pins no tabs"sv);
+        case OpenWindow:
+            if (request.view_id.has_value())
+                return refuse("This browser has one window"sv);
+            if (request.urls.is_empty())
+                adopt(create(WebView::IsPrivate::No), {}, true);
+            for (size_t i = 0; i < request.urls.size(); ++i) {
+                auto view = create(WebView::IsPrivate::No);
+                adopt(view, {}, i == 0);
+                if (i != 0)
+                    set_shown(view, false);
+                async_view_load(view, request.urls[i], Web::Bindings::NavigationHistoryBehavior::Auto);
+            }
+            break;
+        case ChangeWindow:
+            if (request.state.has_value() || request.left.has_value() || request.top.has_value() || request.width.has_value() || request.height.has_value())
+                return refuse("This browser's window is not an extension's to change"sv);
+            break;
+        case RemoveWindow:
+            return refuse("This browser's window is not an extension's to close"sv);
+        }
+        say("arrange {}", request.id);
+    }
+
+    static void add_groups(StringBuilder& text, Vector<Hub::ExtensionPermissionGroup> const& groups)
+    {
+        for (auto const& group : groups) {
+            text.appendff("\n\n{}", group.heading);
+            for (auto const& line : group.lines)
+                text.appendff("\n\u2022 {}", line);
+        }
+    }
+    static void add_paragraph(StringBuilder& text, StringView paragraph)
+    {
+        if (!paragraph.is_empty())
+            text.appendff("\n\n{}", paragraph);
+    }
+    virtual void extension_install_prompt(Hub::ExtensionInstallPrompt prompt) override
+    {
+        StringBuilder text;
+        text.append(prompt.title);
+        add_paragraph(text, prompt.version_line);
+        add_paragraph(text, prompt.intro);
+        add_groups(text, prompt.groups);
+        if (prompt.kept_intro.has_value())
+            add_paragraph(text, *prompt.kept_intro);
+        add_groups(text, prompt.kept_groups);
+        add_paragraph(text, prompt.notice);
+        say("offered {} {} {}", prompt.request_id, prompt.is_update ? 1 : 0, escaped(text.string_view()));
+    }
+    virtual void extension_permission_prompt(Hub::ExtensionPermissionPrompt prompt) override
+    {
+        StringBuilder text;
+        text.append(prompt.title);
+        add_paragraph(text, prompt.intro);
+        add_groups(text, prompt.groups);
+        say("asks-more {} {}", prompt.request_id, escaped(text.string_view()));
+    }
+    virtual void extension_actions_changed(Vector<Hub::ExtensionAction> actions, bool) override
+    {
+        m_buttons = move(actions);
+        tell_buttons();
+    }
+    void tell_buttons()
+    {
+        StringBuilder line;
+        auto add = [&](Hub::ExtensionAction const& button, i64 tab, Hub::ExtensionActionState const& state) {
+            auto colour = [](Optional<Gfx::Color> const& colour) {
+                return colour.has_value() ? ByteString::formatted("{:02x}{:02x}{:02x}", colour->red(), colour->green(), colour->blue()) : ByteString {};
+            };
+            line.appendff("{}{}\t{}\t{}{}\t{}\t{}\t{}\t{}\t{}", line.is_empty() ? ""sv : "\t"sv, escaped(button.extension_id), tab,
+                state.enabled ? "e"sv : ""sv, button.is_page_action ? "p"sv : ""sv, escaped(button.display_name), escaped(picture(state)),
+                escaped(state.badge_text), colour(state.badge_background_color), colour(state.badge_text_color));
+        };
+        for (auto const& button : m_buttons) {
+            add(button, 0, button.state);
+            for (auto const& own : button.tabs)
+                with_tab(own.tab_id, [&](i64 id, Tab&) { add(button, id, own.state); });
+        }
+        say("buttons {}", line.string_view());
+    }
+    // The file is named by what it shows, as a picture once read is not read again.
+    ByteString picture(Hub::ExtensionActionState const& state)
+    {
+        if (m_icons.is_empty() || !state.icon.has_value() || !state.icon->is_valid())
+            return {};
+        auto const& bitmap = *state.icon->bitmap();
+        u32 shows = pair_int_hash(bitmap.width(), bitmap.height());
+        for (int y = 0; y < bitmap.height(); ++y)
+            shows = pair_int_hash(shows, string_hash(reinterpret_cast<char const*>(bitmap.scanline_u8(y)), bitmap.width() * sizeof(u32)));
+        auto path = ByteString::formatted("{}/.button-{:08x}.png", m_icons, shows);
+        if (m_pictures.contains(path))
+            return path;
+        if (auto result = write_png(bitmap, path); result.is_error()) {
+            warnln("flit-bridge: a button's picture was not kept: {}", result.error());
+            return {};
+        }
+        m_pictures.set(path);
+        return path;
+    }
+    virtual void extension_popup_open(u64 view_id, u64 owner, String extension, Gfx::IntSize size) override
+    {
+        i64 from = 0;
+        with_tab(owner, [&](i64 id, Tab&) { from = id; });
+        if (from == 0) {
+            async_extension_popup_dismissed(view_id);
+            return;
+        }
+        auto id = --m_opened;
+        auto tab = make<Tab>();
+        tab->view_id = view_id;
+        tab->is_popup = true;
+        async_view_set_presents_from_cpu_memory(view_id, true);
+        async_view_set_system_visibility_state(view_id, Web::HTML::VisibilityState::Visible);
+        m_tabs.set(id, move(tab));
+        say("popup {} {} {} {} {}", id, from, size.width(), size.height(), extension);
+    }
+    virtual void extension_popup_resize(u64 view_id, Gfx::IntSize size) override
+    {
+        with_tab(view_id, [&](i64 id, Tab&) { say("popup-size {} {} {}", id, size.width(), size.height()); });
+    }
+    virtual void extension_popup_show(u64 view_id) override
+    {
+        with_tab(view_id, [&](i64 id, Tab&) { say("popup-ready {}", id); });
+    }
+    virtual void extension_popup_close(u64 view_id) override
+    {
+        i64 gone = 0;
+        with_tab(view_id, [&](i64 id, Tab&) { gone = id; });
+        if (gone == 0)
+            return;
+        m_tabs.remove(gone);
+        say("popup-gone {}", gone);
+    }
+    virtual void installed_extensions_changed(String extensions) override
+    {
+        auto parsed = JsonValue::from_string(extensions);
+        if (parsed.is_error() || !parsed.value().is_array())
+            return;
+        StringBuilder line;
+        parsed.value().as_array().for_each([&](JsonValue const& value) {
+            auto const& extension = value.as_object();
+            auto is = [&](StringView name) { return extension.get_bool(name).value_or(false); };
+            auto text = [&](StringView name) { return escaped(extension.get_string(name).value_or({})); };
+            if (is("removed"sv))
+                return;
+            StringBuilder may;
+            if (auto groups = extension.get_array("permissions"sv); groups.has_value()) {
+                groups->for_each([&](JsonValue const& group) {
+                    add_paragraph(may, group.as_object().get_string("heading"sv).value_or({}));
+                    group.as_object().get_array("lines"sv)->for_each([&](JsonValue const& permission) {
+                        may.appendff("\n{}", permission.as_string());
+                    });
+                });
+            }
+            line.appendff("{}{}\t{}\t{}\t{}{}{}{}\t{}\t{}", line.is_empty() ? ""sv : "\t"sv, text("id"sv), text("name"sv), text("version"sv),
+                is("enabled"sv) ? "e"sv : ""sv, is("canReview"sv) ? "r"sv : ""sv, is("updatePending"sv) ? "u"sv : ""sv, is("hasOptions"sv) ? "o"sv : ""sv,
+                text("loadError"sv), escaped(may.string_view().trim_whitespace()));
+        });
+        say("installed {}", line.string_view());
+    }
+    virtual void extension_notice(String title, String text) override { say("told {}\t{}", escaped(title), escaped(text)); }
+    virtual void choose_extension_to_install() override { say("pick-extension"); }
 
     // By the names that LibWebView/Settings.cpp keeps them under.
     void set(StringView what, StringView value)
@@ -975,6 +1270,8 @@ private:
 
     // The one number every program for another scheme has: the address names it.
     static constexpr u64 s_handler = 1;
+    // And the one number the window has.
+    static constexpr u64 s_window = 1;
 
     HashMap<i64, NonnullOwnPtr<Tab>> m_tabs;
     i64 m_opened { 0 };
@@ -982,6 +1279,8 @@ private:
     double m_scale { 1 };
     u64 m_input_id { 0 };
     ByteString m_icons;
+    Vector<Hub::ExtensionAction> m_buttons;
+    HashTable<ByteString> m_pictures;
     ByteString m_search { "DuckDuckGo"sv };
     u64 m_settings_change { 0 };
 

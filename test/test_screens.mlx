@@ -41,7 +41,8 @@ let open_in ~mono_clock folder f =
        ~notify:(fun ~id:_ ~title ~opens:_ text ->
          notices := (title ^ ": " ^ text) :: !notices)
        ~now:(fun () -> today)
-       ~mono_clock ~icons:folder ~settings:folder ~cache:folder)
+       ~mono_clock ~icons:folder ~settings:folder ~cache:folder
+       ~fetch:(fun ?on_progress:_ ~url:_ _ -> Error "There is no web here."))
     (fun screen ->
       Headless.live screen (Resized (800, 600, 1.));
       let browser =
@@ -81,11 +82,15 @@ let hides t text =
   if has t text then
     Alcotest.failf "%S is in:\n%s" text (Headless.screen t.screen)
 
+let is_report = String.starts_with ~prefix:"tabs "
+
+(* What extensions are told of the window goes with much else, and is left to
+   the tests of it. *)
 let tells what told expected =
   Alcotest.(check (list string))
     what
     (List.map Protocol.line expected)
-    (told ())
+    (List.filter (fun line -> not (is_report line)) (told ()))
 
 let press t = Headless.press t.screen
 let shortcut t = Headless.shortcut t.screen
@@ -626,12 +631,12 @@ let history =
       shows t "Pears";
       Headless.press_at screen ~x:0.5 ~y:0.5;
       Alcotest.(check (list string)) "opened" [ site "a" ] !opened;
-      Headless.edit screen "pear";
+      Headless.edit screen ~label:"Search" "pear";
       hides t "Apples";
       shows t "Pears";
-      Headless.edit screen "plum";
+      Headless.edit screen ~label:"Search" "plum";
       shows t "No page you visited has these words";
-      Headless.edit screen "";
+      Headless.edit screen ~label:"Search" "";
       press t "Clear history…";
       press t "Cancel";
       shows t "Apples";
@@ -729,6 +734,355 @@ let own_pages =
       tells "the engine has the tab now" told
         ((Protocol.New (2, Ordinary) :: shown_now 2) @ [ Open (2, site "a") ]))
 
+let reports =
+  test "extensions are told of the tabs, and move and show them" (fun t told ->
+      three t told;
+      let last () = List.find_opt is_report (List.rev (told ())) in
+      let is what expected =
+        Alcotest.(check (option string))
+          what
+          (Some (Protocol.line expected))
+          (last ())
+      in
+      t.hears (Select 1);
+      shows t {|window "A"|};
+      is "another shown" (Tabs ([ 1; 2; 3 ], 0));
+      t.hears (Move (1, 2));
+      is "moved" (Tabs ([ 2; 3; 1 ], 2));
+      t.hears (Opened (-1, false));
+      is "one more" (Tabs ([ 2; 3; 1; -1 ], 2));
+      t.hears (Arrange 7);
+      Alcotest.(check (list string))
+        "told of before it is answered"
+        (List.map Protocol.line
+           [ Protocol.Tabs ([ 2; 3; 1; -1 ], 2); Arranged 7 ])
+        (told ()))
+
+let entry ?(file = "https://addons.mozilla.org/f.xpi") id name version =
+  Printf.sprintf
+    {|{"guid":%S,"name":{"en-US":%S},"summary":{"fr":"Bloque\n\n tout"},"icon_url":"https://addons.mozilla.org/%s.png","url":"https://addons.mozilla.org/%s/","average_daily_users":11712479,"ratings":{"average":4.8},"current_version":{"version":%S,"file":{"url":%S,"size":10}}}|}
+    id name id id version file
+
+let answer entries =
+  Printf.sprintf {|{"count":1,"results":[%s]}|} (String.concat "," entries)
+
+let installed : Protocol.installed =
+  {
+    id = "{v}";
+    name = "Vault";
+    version = "1.9";
+    enabled = true;
+    to_review = false;
+    waits = false;
+    has_options = true;
+    trouble = None;
+    may = "";
+  }
+
+let installs =
+  test "an extension is installed once agreed to" (fun t told ->
+      press t "Extensions";
+      shows t {|window "Extensions"|};
+      shows t "There is no web here.";
+      t.hears (Installed [ installed ]);
+      shows t "Vault";
+      ignore (told () : string list);
+      t.hears (Offered (5, false, "Add uBlock Origin?"));
+      shows t "Add uBlock Origin?";
+      press t "Install";
+      tells "agreed" told [ Accept (5, true) ];
+      t.hears (Offered (6, true, "Update uBlock Origin?"));
+      press t "Cancel";
+      tells "not updated" told [ Accept (6, false) ];
+      t.hears (Asks_more (7, "Bitwarden asks for more."));
+      press t "Allow";
+      tells "allowed more" told [ Grant (7, true) ];
+      t.hears (Told ("Not installed", "It is not signed."));
+      shows t "It is not signed.")
+
+let extensions_page =
+  Alcotest.test_case "extensions are found, installed and changed" `Quick
+    (fun () ->
+      Eio_main.run @@ fun _env ->
+      in_folder @@ fun folder ->
+      let clock = Eio_mock.Clock.Mono.make () in
+      let asked = ref [] and told = ref [] and there = ref true in
+      let fetch ?on_progress:_ ~url file =
+        asked := url :: !asked;
+        let has text = String.ends_with ~suffix:text url in
+        let gives text =
+          Out_channel.with_open_bin file (fun out ->
+              Out_channel.output_string out text);
+          Ok ()
+        in
+        if not !there then Error "There is no web here."
+        else if has "guid=%7Bv%7D" then
+          gives (answer [ entry "{v}" "Vault" "1.10" ])
+        else if has "q=dark%20mode" then gives (answer [])
+        else if has "sort=users" then
+          gives
+            (answer
+               [
+                 entry "ub" "uBlock Origin" "1.78.0";
+                 {|{"guid":"broken"}|};
+                 entry ~file:"https://elsewhere.org/f.xpi" "e" "Elsewhere" "1";
+                 entry "{v}" "Vault" "1.10";
+               ])
+        else gives "a file"
+      in
+      let all, set_all = Reactive.create_signal [] in
+      let shown, set_shown = Reactive.create_signal false in
+      Headless.run
+        (fun () ->
+          <Window title="Test" on_close=(fun () -> ())>
+            (Flit_screens.Extensions_page.make ~fetch ~mono_clock:clock ~folder
+               ~shown ~installed:all
+               ~picture:(fun _ -> None)
+               ~in_toolbar:(fun _ -> None)
+               ~on_toolbar:(fun _ _ -> ())
+               ~tell:(fun command -> told := Protocol.line command :: !told)
+               ~on_options:(fun id -> told := ("settings of " ^ id) :: !told)
+               ~on_visit:(fun address -> told := address :: !told)
+               ~on_file:(fun () -> told := "a file" :: !told)
+               ())
+          </Window>)
+        (fun screen ->
+          let t = { screen; hears = ignore; notices = ref [] } in
+          let is what expected =
+            Alcotest.(check (list string)) what expected (List.rev !told);
+            told := []
+          in
+          Alcotest.(check (list string)) "nothing is asked unseen" [] !asked;
+          Reactive.set set_shown true;
+          Headless.settle screen;
+          shows t "Recommended by Mozilla";
+          shows t "uBlock Origin";
+          shows t "4.8 ★, 11.7 million users";
+          shows t "Bloque tout";
+          hides t "Elsewhere";
+          hides t {|heading "Installed"|};
+          press t "uBlock Origin";
+          is "its page is opened" [ "https://addons.mozilla.org/ub/" ];
+          press t "Install uBlock Origin";
+          (match !told with
+          | [ line ] when String.starts_with ~prefix:"install " line -> ()
+          | lines -> Alcotest.failf "told %s" (String.concat "; " lines));
+          told := [];
+          Reactive.set set_all [ installed ];
+          Headless.settle screen;
+          hides t "Install Vault";
+          shows t "Update";
+          Reactive.set set_all [ { installed with version = "1.10" } ];
+          Headless.settle screen;
+          hides t "Update";
+          Headless.edit screen ~label:"Search" "dark mode";
+          Headless.settle screen;
+          shows t "uBlock Origin";
+          Eio_mock.Clock.Mono.advance clock;
+          Headless.settle screen;
+          shows t "Nothing was found.";
+          there := false;
+          Headless.edit screen ~label:"Search" "";
+          Eio_mock.Clock.Mono.advance clock;
+          Headless.settle screen;
+          shows t "There is no web here.";
+          there := true;
+          press t "Try again";
+          shows t "uBlock Origin";
+          press t "Install from a file…";
+          is "a file" [ "a file" ]))
+
+let changes_extension =
+  let now, set = Reactive.create_signal installed in
+  let updates, set_updates = Reactive.create_signal true in
+  let in_toolbar, set_in_toolbar = Reactive.create_signal (Some true) in
+  let told = ref [] in
+  let say line () = told := line :: !told in
+  alone "an extension's card changes it"
+    (fun () ->
+      Flit_screens.Extensions_page.installed_card
+        ~icon:(Const (Type "application/x-vnd.haiku-package")) ~updates
+        ~in_toolbar
+        ~on_toolbar:(fun on -> say (Printf.sprintf "toolbar %b" on) ())
+        ~on_update:(say "update") ~on_options:(say "settings")
+        ~on_page:(say "page")
+        ~tell:(fun command -> say (Protocol.line command) ())
+        now)
+    (fun screen ->
+      let t = { screen; hears = ignore; notices = ref [] } in
+      let is what expected =
+        Alcotest.(check (list string)) what expected !told;
+        told := []
+      in
+      let becomes extension =
+        Reactive.set set extension;
+        Headless.settle screen
+      in
+      press t "Vault";
+      is "its settings, from the card" [ "settings" ];
+      becomes { installed with has_options = false };
+      press t "Vault";
+      is "its page, having none" [ "page" ];
+      becomes installed;
+      press t "More";
+      shows t "[marked On, In toolbar]";
+      press t "On";
+      is "turned off" [ "disable {v}" ];
+      becomes { installed with enabled = false };
+      shows t "1.9, off";
+      press t "More";
+      hides t "marked On";
+      press t "On";
+      is "turned on" [ "enable {v}" ];
+      press t "More";
+      shows t "[marked In toolbar]";
+      press t "In toolbar";
+      is "off the toolbar" [ "toolbar false" ];
+      Reactive.set set_in_toolbar None;
+      Headless.settle screen;
+      press t "More";
+      hides t "In toolbar";
+      press t "Settings";
+      is "its settings" [ "settings" ];
+      press t "Update";
+      is "updated" [ "update" ];
+      press t "More";
+      press t "Remove…";
+      shows t "Remove Vault?";
+      press t "Cancel";
+      is "kept" [];
+      press t "More";
+      press t "Remove…";
+      press t "Remove";
+      is "removed" [ "remove {v}" ];
+      Reactive.set set_updates false;
+      becomes { installed with to_review = true; has_options = false };
+      hides t "Update";
+      press t "More";
+      hides t "Settings";
+      hides t {|"On"|};
+      Headless.press t.screen "Remove…";
+      press t "Cancel";
+      press t "Review…";
+      is "reviewed" [ "review {v}" ];
+      becomes { installed with trouble = Some "It could not be read." };
+      shows t "It could not be read.")
+
+let cuts_names =
+  test "a long name is cut in the menu" (fun _ _ ->
+      let cut = Flit_screens.Menu_name.cut in
+      let is what expected name =
+        Alcotest.(check string) what expected (cut name)
+      in
+      is "a short one is whole" "Support Sente" "Support Sente";
+      is "none" "" "";
+      List.iter
+        (fun letter ->
+          let long = String.concat "" (List.init 400 (fun _ -> letter)) in
+          let it = cut long in
+          Alcotest.(check bool) "it is cut" true (String.length it < 400);
+          Alcotest.(check bool)
+            "with an ellipsis" true
+            (String.ends_with ~suffix:"…" it);
+          Alcotest.(check bool)
+            "between letters" true (String.is_valid_utf_8 it);
+          Alcotest.(check bool)
+            "it fits" true
+            (let size = Drawing.font_size () in
+             Drawing.text_width ~size it
+             <= Flit_screens.Menu_name.widest *. size))
+        [ "x"; "ї" ])
+
+let button ?tab ?badge ?(enabled = true) ?(page_only = false) name =
+  {
+    Protocol.extension = "{" ^ name ^ "}";
+    tab;
+    name;
+    picture = None;
+    badge =
+      Option.map
+        (fun text -> { Protocol.text; ground = None; ink = None })
+        badge;
+    enabled;
+    page_only;
+  }
+
+let buttons =
+  test "an extension's button shows what it has for the tab" (fun t told ->
+      three t told;
+      t.hears
+        (Buttons
+           [
+             button "Blocker";
+             button "Blocker" ~tab:3 ~badge:"12";
+             button "Reader" ~enabled:false ~page_only:true;
+             button "Reader" ~tab:1 ~page_only:true;
+           ]);
+      shows t "Blocker";
+      shows t "12";
+      hides t "Reader";
+      t.hears (Select 1);
+      hides t {|"12"|};
+      shows t "Reader";
+      ignore (told () : string list);
+      press t "Blocker";
+      tells "pressed" told [ Press (1, "{Blocker}") ];
+      t.hears (Buttons []);
+      hides t "Blocker")
+
+let off_the_toolbar =
+  Alcotest.test_case "an extension is taken off the toolbar and put back" `Quick
+    (fun () ->
+      let module Settings = Flit_screens.Settings in
+      let is what expected (settings : Settings.t) =
+        Alcotest.(check (list string)) what expected settings.off_toolbar
+      in
+      let without =
+        Settings.standard
+        |> Settings.with_toolbar "a" false
+        |> Settings.with_toolbar "b" false
+        |> Settings.with_toolbar "b" false
+      in
+      is "each once" [ "b"; "a" ] without;
+      is "put back" [ "a" ] (Settings.with_toolbar "b" true without))
+
+let popups =
+  test "an extension's popup is shown once it is ready" (fun t told ->
+      go t (site "a");
+      comes t 1 "a";
+      t.hears (Buttons [ button "Vault" ]);
+      ignore (told () : string list);
+      let opens id =
+        t.hears (Popup (id, 1, { across = 25; down = 25 }, "{Vault}"));
+        t.hears (Popup_size (id, { across = 300; down = 200 }));
+        tells "its page is as large as it asks" told
+          [
+            Size (id, { width = 25; height = 25; scale = 1. });
+            Size (id, { width = 300; height = 200; scale = 1. });
+          ]
+      in
+      opens (-1);
+      hides t "dropdown";
+      t.hears (Popup_ready (-1));
+      shows t "dropdown";
+      ignore (told () : string list);
+      press t "Vault";
+      hides t "dropdown";
+      tells "its button closes it" told [ Popup_closed (-1) ];
+      opens (-2);
+      t.hears (Popup_ready (-2));
+      ignore (told () : string list);
+      shortcut t "Escape";
+      hides t "dropdown";
+      tells "and Escape" told [ Popup_closed (-2) ];
+      opens (-3);
+      t.hears (Popup_gone (-3));
+      t.hears (Popup_ready (-3));
+      hides t "dropdown";
+      ignore (told () : string list);
+      t.hears (Popup (-4, 9, { across = 25; down = 25 }, "{Vault}"));
+      tells "of a tab not shown, it is not opened" told [ Popup_closed (-4) ])
+
 let () =
   Alcotest.run "screens"
     [
@@ -750,6 +1104,9 @@ let () =
           drags;
           shows_loading;
           last_time;
+          cuts_names;
+          extensions_page;
+          changes_extension;
         ] );
       ( "pages",
         [
@@ -762,6 +1119,7 @@ let () =
           stops_working;
           notices;
         ] );
+      ("extensions", [ reports; installs; buttons; off_the_toolbar; popups ]);
       ("downloads", [ downloads; steers; saves ]);
       ("settings", [ settings; clears; history ]);
     ]

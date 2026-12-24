@@ -2,6 +2,7 @@
    search the web for, then the open tabs and the pages known. *)
 
 module Drawing = Guitype.Drawing
+module Sign = Guitype.Sign
 module Search_panel = Guitype.Search_panel
 module Seek = Store.Seek
 
@@ -20,19 +21,6 @@ let is_address text =
   && (String.equal text "localhost"
      || List.exists (String.contains text) [ '.'; ':'; '/' ])
 
-let magnifier ({ left; top; right; bottom } : Drawing.rect) =
-  let wide = right -. left and tall = bottom -. top in
-  let at x y : Drawing.point =
-    { x = left +. (wide *. x); y = top +. (tall *. y) }
-  in
-  let line =
-    Drawing.stroke ~ends:Round History_page.muted ~width:(wide /. 11.)
-  in
-  [
-    line (Drawing.circle (at 0.42 0.42) ~radius:(wide *. 0.26));
-    line [ Move_to (at 0.61 0.61); Line_to (at 0.86 0.86) ];
-  ]
-
 let picture ~icon address =
   Search_panel.Icon
     (match icon (History_page.site address) with
@@ -46,7 +34,12 @@ let item ~icon ~engine row =
         ~detail:"Open this address" row
   | Typed text ->
       Search_panel.item
-        ~picture:(Drawn { draw = magnifier })
+        ~picture:
+          (Drawn
+             {
+               draw =
+                 (fun frame -> [ Sign.draw Magnifier History_page.muted frame ]);
+             })
         ~name:text ~detail:("Search with " ^ engine) row
   | Known place ->
       let address = Seek.address place in

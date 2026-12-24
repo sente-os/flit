@@ -39,6 +39,7 @@ scripts/package.sh REVISION                               # Flit's package, to t
 bin/        the program
 screens/    its window and its own pages
 store/      what is kept: bookmarks, history, the tabs that were open
+catalogue/  what is asked of Mozilla's catalogue of extensions, and its answers
 engine/     the bridge, as OCaml sees it
 bridge/     flit-bridge, in C++, built with the engine; its protocol is at the
             top of main.cpp
