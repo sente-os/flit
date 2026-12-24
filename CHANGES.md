@@ -1,6 +1,6 @@
 # Changes
 
-## 0.2.0 (2026-12-23)
+## 0.2.0 (2026-12-24)
 
 Flit takes Firefox's extensions.
 
@@ -20,6 +20,8 @@ Flit takes Firefox's extensions.
   magnifying glass in it, as in the other apps.
 - A tab's loudspeaker and cross, and the magnifying glass of a search, are drawn
   as in the other apps.
+- Its description in Bento and HaikuDepot is the one on its page at
+  getsente.io.
 
 ### Fixed
 

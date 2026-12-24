@@ -2,10 +2,9 @@
 
 **A web browser for [Haiku](https://www.haiku-os.org).**
 
-Flit is based on [Ladybird](https://ladybird.org), an independent web browser
-with a new engine, written from scratch and backed by a non-profit. The pages
-you visit and the bookmarks you keep turn up in Spotty, next to your apps and
-files. It can block adverts and trackers, with no extension to install.
+Flit brings [Ladybird](https://ladybird.org), a truly independent web browser,
+to Haiku as a first-class citizen. It is a native browser, simple to use,
+beautifully designed and deeply integrated with your desktop.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/sente-os/flit/ci.yml?branch=main&label=ci)](https://github.com/sente-os/flit/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/sente-os/flit?label=release)](https://github.com/sente-os/flit/releases)

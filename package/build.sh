@@ -1,9 +1,9 @@
 #!/bin/bash
 NAME=flit VERSION=0.2.0 REVISION=1
 SUMMARY="A web browser"
-DESCRIPTION="Browse the web with tabs, bookmarks, history and downloads, and \
-search them all at once. Plays video and sound, and can block adverts and \
-trackers."
+DESCRIPTION="Flit brings Ladybird, a truly independent web browser, to Haiku \
+as a first-class citizen. It is a native browser, simple to use, beautifully \
+designed and deeply integrated with your desktop."
 LICENSE="MIT;BSD (2-clause);BSD (3-clause);Apache v2;GNU LGPL v2.1;GNU LGPL v3;MPL v2.0" COPYRIGHT="2026 Sente"
 HOMEPAGE="https://github.com/sente-os/flit https://getsente.io"
 . "$(dirname "$0")/../lib.sh"
