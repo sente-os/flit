@@ -44,7 +44,10 @@ engine/     the bridge, as OCaml sees it
 bridge/     flit-bridge, in C++, built with the engine; its protocol is at the
             top of main.cpp
 data/       the toolbar's icons
-test/       tests; test_screens.mlx uses the window with no display
+test/       tests; test_screens.mlx uses the window with no display;
+            installed/ is Flit's as its package installs it, driven by
+            `hey`: sente-os/packages runs it in a new Haiku and air/OS
+            before a release, `make test` only builds it
 package/    its package; ports/ladybird/ is the engine's release and our patch,
             engine/ what builds it
 scripts/    the engine's source opened and saved, Flit packaged and tried
